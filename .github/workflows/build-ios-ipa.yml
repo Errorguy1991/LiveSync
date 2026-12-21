@@ -1,0 +1,80 @@
+name: Build LiveSync iOS & iPadOS IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build Unsigned IPA (iOS & iPadOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Install gomobile & gobind
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
+          "$(go env GOPATH)/bin/gomobile" init
+
+      - name: Build Go Telegram Engine.xcframework
+        working-directory: ios/engine
+        run: |
+          go get golang.org/x/mobile/bind
+          go mod tidy
+          gomobile bind -target=ios -iosversion=15.0 -o ../Engine.xcframework .
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build LiveSync.app (Release, Unsigned)
+        working-directory: ios
+        run: |
+          xcodebuild \
+            -project LiveSync.xcodeproj \
+            -scheme LiveSync \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            clean build
+
+      - name: Package .ipa for LiveContainer / SideStore / Sideloadly
+        working-directory: ios
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/LiveSync.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: LiveSync.app not found at $APP_PATH"
+            exit 1
+          fi
+          mkdir -p ipa_stage/Payload
+          cp -R "$APP_PATH" ipa_stage/Payload/
+          cd ipa_stage
+          zip -r -y "../LiveSync-iOS-iPadOS.ipa" Payload
+          cd ..
+          ls -lh LiveSync-iOS-iPadOS.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiveSync-iOS-iPadOS-IPA
+          path: ios/LiveSync-iOS-iPadOS.ipa
+          retention-days: 90
