@@ -12,18 +12,69 @@ enum TelegramBridgeError: LocalizedError {
 
 final class TelegramService {
     static let shared = TelegramService()
-    private init() {}
+    static let downloadFolderBookmarkKey = "livesync.downloadFolderBookmark"
+    private var activeScopedURL: URL?
+    private init() {
+        refreshScopedAccess()
+    }
+
+    private func refreshScopedAccess() {
+        activeScopedURL?.stopAccessingSecurityScopedResource()
+        activeScopedURL = nil
+        if let bookmarked = loadDownloadFolderBookmark() {
+            if bookmarked.startAccessingSecurityScopedResource() {
+                activeScopedURL = bookmarked
+            }
+        }
+    }
 
     var sessionFileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         return base.appendingPathComponent("livesync-telegram-session.json")
     }
 
-    var downloadsDirectoryURL: URL {
+    /// Default download folder inside app Documents (`On My iPad -> LiveSync -> Chrome`).
+    var defaultDownloadsDirectoryURL: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
-        let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+        let dir = docs.appendingPathComponent("Chrome", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    /// Active download folder (custom bookmarked folder if chosen, otherwise default `Chrome`).
+    var downloadsDirectoryURL: URL {
+        if let bookmarked = loadDownloadFolderBookmark() {
+            return bookmarked
+        }
+        return defaultDownloadsDirectoryURL
+    }
+
+    func saveDownloadFolderBookmark(_ url: URL) throws {
+        let needsScope = url.startAccessingSecurityScopedResource()
+        defer { if needsScope { url.stopAccessingSecurityScopedResource() } }
+        let data = try url.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        )
+        UserDefaults.standard.set(data, forKey: Self.downloadFolderBookmarkKey)
+        refreshScopedAccess()
+    }
+
+    func loadDownloadFolderBookmark() -> URL? {
+        guard let data = UserDefaults.standard.data(forKey: Self.downloadFolderBookmarkKey) else { return nil }
+        var isStale = false
+        return try? URL(
+            resolvingBookmarkData: data,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        )
+    }
+
+    func resetDownloadFolder() {
+        UserDefaults.standard.removeObject(forKey: Self.downloadFolderBookmarkKey)
+        refreshScopedAccess()
     }
 
     func configure(apiID: Int, apiHash: String) throws {
@@ -85,7 +136,7 @@ final class TelegramService {
         }
     }
 
-    func listChannelIPAs(channel: String, limit: Int = 200) throws -> [ChannelIPA] {
+    func listChannelIPAs(channel: String, limit: Int = 250) throws -> [ChannelIPA] {
         var error: NSError?
         let json = EngineListChannelIPAs(channel, limit, &error)
         if let error {
@@ -97,24 +148,39 @@ final class TelegramService {
         return try JSONDecoder().decode([ChannelIPA].self, from: data)
     }
 
-    func startDownload(channel: String, ipa: ChannelIPA) throws -> URL {
+    func enqueueDownload(channel: String, ipa: ChannelIPA) throws -> URL {
+        let dir = downloadsDirectoryURL
+        if activeScopedURL == nil, let bookmarked = loadDownloadFolderBookmark() {
+            if bookmarked.startAccessingSecurityScopedResource() {
+                activeScopedURL = bookmarked
+            }
+        }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let safeName = ipa.filename.replacingOccurrences(of: "/", with: "_")
-        let destURL = downloadsDirectoryURL.appendingPathComponent(safeName)
+        let destURL = dir.appendingPathComponent(safeName)
         var error: NSError?
-        EngineStartDownloadIPA(channel, ipa.id, destURL.path, &error)
+        EngineEnqueueDownload(channel, ipa.id, destURL.path, &error)
         if let error {
             throw TelegramBridgeError.message(error.localizedDescription)
         }
         return destURL
     }
 
-    func downloadProgress() -> DownloadStatus? {
-        let json = EngineGetDownloadProgress()
-        guard let data = json.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(DownloadStatus.self, from: data)
+    func allDownloads() -> [DownloadStatus] {
+        let json = EngineGetAllDownloads()
+        guard let data = json.data(using: .utf8) else { return [] }
+        return (try? JSONDecoder().decode([DownloadStatus].self, from: data)) ?? []
     }
 
-    func cancelDownload() {
+    func cancelDownload(msgID: Int) {
+        EngineCancelDownloadByID(msgID)
+    }
+
+    func cancelAllDownloads() {
         EngineCancelDownload()
+    }
+
+    func clearFinishedDownloads() {
+        EngineClearFinishedDownloads()
     }
 }

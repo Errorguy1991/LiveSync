@@ -46,7 +46,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: Binding(
             get: { store.shareFileURL != nil },
-            set: { if !$0 { store.shareFileURL = nil } }
+            set: { if !$0 { store.onShareSheetDismissed() } }
         )) {
             if let url = store.shareFileURL {
                 ShareSheet(url: url)

@@ -5,6 +5,7 @@ struct SettingsView: View {
     @State private var otpCode = ""
     @State private var twoFactorPassword = ""
     @State private var showFolderPicker = false
+    @State private var showDownloadFolderPicker = false
 
     var body: some View {
         Form {
@@ -83,6 +84,34 @@ struct SettingsView: View {
                 }
             }
 
+            Section(header: Text("Downloads & Auto-Install"), footer: Text("Downloaded IPAs save automatically to the Chrome folder. To save directly into the real Chrome app folder, tap Change Download Folder and select On My iPad → Chrome once.")) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Download Folder")
+                            .font(.subheadline.weight(.medium))
+                        Text(store.downloadFolderLabel)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+                if !store.downloadFolderPath.isEmpty {
+                    Text(store.downloadFolderPath)
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                }
+                Button("Change Download Folder") {
+                    showDownloadFolderPicker = true
+                }
+                if store.downloadFolderLabel != "Default (Chrome)" {
+                    Button("Reset to Default Chrome Folder", role: .destructive) {
+                        store.resetDownloadFolder()
+                    }
+                }
+                Toggle("Auto-open Installer on Complete", isOn: $store.autoInstallOnComplete)
+            }
+
             Section(header: Text("Update Channel")) {
                 TextField("Channel username (e.g. blatants)", text: $store.channelUsername)
                     .autocapitalization(.none)
@@ -109,8 +138,8 @@ struct SettingsView: View {
                 }
             }
 
-            Section(header: Text("How Updating Works")) {
-                Text("1. LiveSync reads every installed app's Info.plist inside LiveContainer.\n2. It scans @\(store.channelUsername) for newer .ipa versions.\n3. Tap Update to download the .ipa, then share it directly into LiveContainer from the Share Sheet.")
+            Section(header: Text("How Auto-Install Works")) {
+                Text("1. LiveSync saves each finished .ipa directly into your chosen folder.\n2. When Auto-open Installer is enabled, each completed download immediately triggers the iOS Share/Open-In sheet so you can tap LiveContainer in 1 tap.\n3. Multiple downloads queue sequentially so nothing is interrupted.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -119,6 +148,11 @@ struct SettingsView: View {
         .sheet(isPresented: $showFolderPicker) {
             FolderPicker { url in
                 store.setLiveContainerFolder(url)
+            }
+        }
+        .sheet(isPresented: $showDownloadFolderPicker) {
+            FolderPicker { url in
+                store.setDownloadFolder(url)
             }
         }
     }

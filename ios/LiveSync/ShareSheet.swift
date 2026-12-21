@@ -43,7 +43,7 @@ struct FolderPicker: UIViewControllerRepresentable {
 
 struct AppIconView: View {
     let app: InstalledApp
-    var size: CGFloat = 48
+    var size: CGFloat = 52
 
     var body: some View {
         if let image = app.uiImage {
@@ -57,7 +57,7 @@ struct AppIconView: View {
                 RoundedRectangle(cornerRadius: size * 0.22, style: .continuous)
                     .fill(
                         LinearGradient(
-                            colors: [.indigo, .blue],
+                            colors: [Color(white: 0.16), Color(white: 0.05)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         )
@@ -75,34 +75,47 @@ struct DownloadBannerView: View {
     @EnvironmentObject var store: AppStore
 
     var body: some View {
-        if let dl = store.downloadStatus, dl.active {
+        let running = store.downloads.values.filter(\.isRunning)
+        if !running.isEmpty {
+            let active = running.filter(\.active)
+            let queuedCount = running.filter(\.isQueued).count
+            let totalBytes = running.reduce(Int64(0)) { $0 + max(0, $1.total) }
+            let doneBytes = running.reduce(Int64(0)) { $0 + max(0, $1.downloaded) }
+            let pct = totalBytes > 0 ? min(1.0, Double(doneBytes) / Double(totalBytes)) : 0
+
             VStack(spacing: 6) {
-                HStack {
+                HStack(spacing: 8) {
                     Image(systemName: "arrow.down.circle.fill")
                         .foregroundColor(.accentColor)
-                    Text("Downloading \(dl.filename)")
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(active.count == 1 ? active[0].filename : "Downloading \(running.count) files")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text(queuedCount > 0 ? "\(active.count) active • \(queuedCount) queued → \(store.downloadFolderLabel)" : "Saving to \(store.downloadFolderLabel)")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
                     Spacer()
-                    if dl.total > 0 {
-                        Text("\(Int(dl.progress * 100))%")
-                            .font(.caption.monospacedDigit().weight(.semibold))
+                    if totalBytes > 0 {
+                        Text("\(Int(pct * 100))%")
+                            .font(.caption.monospacedDigit().weight(.bold))
                     }
                     Button {
-                        store.cancelDownload()
+                        store.cancelAllDownloads()
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundColor(.secondary)
+                            .font(.title3)
                     }
                 }
-                ProgressView(value: dl.progress)
+                ProgressView(value: pct)
                     .progressViewStyle(.linear)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(.ultraThinMaterial)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .shadow(color: .black.opacity(0.14), radius: 10, y: 3)
             .padding(.horizontal)
             .padding(.bottom, 8)
         }

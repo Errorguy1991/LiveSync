@@ -41,9 +41,10 @@ type MeInfo struct {
 	Phone     string `json:"phone"`
 }
 
-// DownloadProgress holds live download progress state.
+// DownloadProgress holds live download progress state for a queued/active/finished download.
 type DownloadProgress struct {
 	Active     bool   `json:"active"`
+	Queued     bool   `json:"queued"`
 	MsgID      int    `json:"msgId"`
 	Filename   string `json:"filename"`
 	Downloaded int64  `json:"downloaded"`
@@ -53,38 +54,44 @@ type DownloadProgress struct {
 	DestPath   string `json:"destPath"`
 }
 
+type downloadJob struct {
+	channel    string
+	msgID      int
+	destPath   string
+	filename   string
+	active     atomic.Bool
+	queued     atomic.Bool
+	done       atomic.Bool
+	downloaded atomic.Int64
+	total      atomic.Int64
+	errMsg     atomic.Value
+	cancelMu   sync.Mutex
+	cancel     context.CancelFunc
+	order      int64
+}
+
 var (
-	mu           sync.Mutex
-	cfgAPIID     int
-	cfgAPIHash   string
-	cfgSession   string
-	authMu       sync.Mutex
-	authClient   *telegram.Client
-	authCancel   context.CancelFunc
-	authReadyCh  chan struct{}
-	authDoneCh   chan struct{}
-	authRunErr   error
-	dlCancelMu   sync.Mutex
-	dlCancel     context.CancelFunc
-	dlActive     atomic.Bool
-	dlDone       atomic.Bool
-	dlBytes      atomic.Int64
-	dlTotal      atomic.Int64
-	dlMsgID      atomic.Int64
-	dlFilename   atomic.Value
-	dlDestPath   atomic.Value
-	dlErrMsg     atomic.Value
-	versionRe    = regexp.MustCompile(`(?i)(?:^|[\s_\-v])(\d+(?:\.\d+){1,3})(?:$|[\s_\-\.\(])`)
-	cleanExtRe   = regexp.MustCompile(`(?i)\.ipa$`)
-	cleanSepRe   = regexp.MustCompile(`[_\-\.]+`)
-	multiSpcRe   = regexp.MustCompile(`\s+`)
+	mu            sync.Mutex
+	cfgAPIID      int
+	cfgAPIHash    string
+	cfgSession    string
+	authMu        sync.Mutex
+	authClient    *telegram.Client
+	authCancel    context.CancelFunc
+	authReadyCh   chan struct{}
+	authDoneCh    chan struct{}
+	authRunErr    error
+	dlMu          sync.Mutex
+	dlJobs        = make(map[int]*downloadJob)
+	dlOrderSeq    int64
+	dlSem         = make(chan struct{}, 2) // Up to 2 concurrent Telegram downloads
+	versionRe     = regexp.MustCompile(`(?i)(?:^|[\s_\-v])(\d+(?:\.\d+){1,3})(?:$|[\s_\-\.\(])`)
+	cleanExtRe    = regexp.MustCompile(`(?i)\.ipa$`)
+	cleanSepRe    = regexp.MustCompile(`[_\-\.]+`)
+	multiSpcRe    = regexp.MustCompile(`\s+`)
 )
 
-func init() {
-	dlFilename.Store("")
-	dlDestPath.Store("")
-	dlErrMsg.Store("")
-}
+func init() {}
 
 // Configure sets Telegram API credentials and session file path.
 func Configure(apiID int, apiHash string, sessionPath string) error {
@@ -522,51 +529,71 @@ func ListChannelIPAs(channelUsername string, limit int) (string, error) {
 }
 
 type progressWriter struct {
-	w io.Writer
+	w   io.Writer
+	job *downloadJob
 }
 
 func (p *progressWriter) Write(b []byte) (int, error) {
 	n, err := p.w.Write(b)
-	if n > 0 {
-		dlBytes.Add(int64(n))
+	if n > 0 && p.job != nil {
+		p.job.downloaded.Add(int64(n))
 	}
 	return n, err
 }
 
-// StartDownloadIPA downloads the .ipa from the given channel message ID to destPath in a background goroutine.
-func StartDownloadIPA(channelUsername string, msgID int, destPath string) error {
-	if dlActive.Load() {
-		return errors.New("another download is already in progress")
-	}
+// EnqueueDownload queues an .ipa download from channelUsername/msgID into destPath.
+// Multiple downloads can be queued simultaneously; up to 2 run concurrently.
+func EnqueueDownload(channelUsername string, msgID int, destPath string) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return fmt.Errorf("create download dir: %w", err)
 	}
-	dlActive.Store(true)
-	dlDone.Store(false)
-	dlBytes.Store(0)
-	dlTotal.Store(0)
-	dlMsgID.Store(int64(msgID))
-	dlFilename.Store(filepath.Base(destPath))
-	dlDestPath.Store(destPath)
-	dlErrMsg.Store("")
+	dlMu.Lock()
+	if existing, ok := dlJobs[msgID]; ok && (existing.active.Load() || existing.queued.Load()) {
+		dlMu.Unlock()
+		return nil // Already queued or downloading
+	}
+	dlOrderSeq++
+	job := &downloadJob{
+		channel:  channelUsername,
+		msgID:    msgID,
+		destPath: destPath,
+		filename: filepath.Base(destPath),
+		order:    dlOrderSeq,
+	}
+	job.queued.Store(true)
+	job.errMsg.Store("")
+	dlJobs[msgID] = job
+	dlMu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	dlCancelMu.Lock()
-	dlCancel = cancel
-	dlCancelMu.Unlock()
+	job.cancelMu.Lock()
+	job.cancel = cancel
+	job.cancelMu.Unlock()
 
 	go func() {
 		defer func() {
 			cancel()
-			dlCancelMu.Lock()
-			dlCancel = nil
-			dlCancelMu.Unlock()
-			dlActive.Store(false)
+			job.cancelMu.Lock()
+			job.cancel = nil
+			job.cancelMu.Unlock()
+			job.active.Store(false)
+			job.queued.Store(false)
 		}()
+
+		select {
+		case dlSem <- struct{}{}:
+			defer func() { <-dlSem }()
+		case <-ctx.Done():
+			job.errMsg.Store("cancelled")
+			return
+		}
+
+		job.queued.Store(false)
+		job.active.Store(true)
 
 		client, err := newClient()
 		if err != nil {
-			dlErrMsg.Store(err.Error())
+			job.errMsg.Store(err.Error())
 			return
 		}
 		tmpPath := destPath + ".part"
@@ -610,16 +637,16 @@ func StartDownloadIPA(channelUsername string, msgID int, destPath string) error 
 			if !ok {
 				return errors.New("invalid document")
 			}
-			dlTotal.Store(doc.Size)
+			job.total.Store(doc.Size)
 			if fn := extractFilename(doc); fn != "" {
-				dlFilename.Store(fn)
+				job.filename = fn
 			}
 
 			out, err := os.Create(tmpPath)
 			if err != nil {
 				return fmt.Errorf("create file: %w", err)
 			}
-			pw := &progressWriter{w: out}
+			pw := &progressWriter{w: out, job: job}
 			d := downloader.NewDownloader().WithPartSize(512 * 1024)
 			_, dlErr := d.Download(api, doc.AsInputDocumentFileLocation()).WithThreads(4).Stream(runCtx, pw)
 			closeErr := out.Close()
@@ -638,38 +665,107 @@ func StartDownloadIPA(channelUsername string, msgID int, destPath string) error 
 		})
 		if err != nil {
 			_ = os.Remove(tmpPath)
-			dlErrMsg.Store(err.Error())
+			job.errMsg.Store(err.Error())
 			return
 		}
-		dlDone.Store(true)
+		job.done.Store(true)
 	}()
 	return nil
 }
 
-// GetDownloadProgress returns JSON describing the current/last download.
-func GetDownloadProgress() string {
-	fn, _ := dlFilename.Load().(string)
-	dp, _ := dlDestPath.Load().(string)
-	er, _ := dlErrMsg.Load().(string)
-	p := DownloadProgress{
-		Active:     dlActive.Load(),
-		MsgID:      int(dlMsgID.Load()),
-		Filename:   fn,
-		Downloaded: dlBytes.Load(),
-		Total:      dlTotal.Load(),
-		Done:       dlDone.Load(),
+// StartDownloadIPA queues a download (kept for compatibility).
+func StartDownloadIPA(channelUsername string, msgID int, destPath string) error {
+	return EnqueueDownload(channelUsername, msgID, destPath)
+}
+
+func snapshotJob(j *downloadJob) DownloadProgress {
+	er, _ := j.errMsg.Load().(string)
+	return DownloadProgress{
+		Active:     j.active.Load(),
+		Queued:     j.queued.Load(),
+		MsgID:      j.msgID,
+		Filename:   j.filename,
+		Downloaded: j.downloaded.Load(),
+		Total:      j.total.Load(),
+		Done:       j.done.Load(),
 		Error:      er,
-		DestPath:   dp,
+		DestPath:   j.destPath,
 	}
-	b, _ := json.Marshal(p)
+}
+
+// GetAllDownloads returns a JSON array of all queued, active, and finished downloads.
+func GetAllDownloads() string {
+	dlMu.Lock()
+	jobs := make([]*downloadJob, 0, len(dlJobs))
+	for _, j := range dlJobs {
+		jobs = append(jobs, j)
+	}
+	dlMu.Unlock()
+	out := make([]DownloadProgress, 0, len(jobs))
+	for _, j := range jobs {
+		out = append(out, snapshotJob(j))
+	}
+	b, _ := json.Marshal(out)
 	return string(b)
 }
 
-// CancelDownload aborts any active download.
-func CancelDownload() {
-	dlCancelMu.Lock()
-	if dlCancel != nil {
-		dlCancel()
+// GetDownloadProgress returns JSON describing the most recent download.
+func GetDownloadProgress() string {
+	dlMu.Lock()
+	var latest *downloadJob
+	for _, j := range dlJobs {
+		if latest == nil || j.order > latest.order {
+			latest = j
+		}
 	}
-	dlCancelMu.Unlock()
+	dlMu.Unlock()
+	if latest == nil {
+		b, _ := json.Marshal(DownloadProgress{})
+		return string(b)
+	}
+	b, _ := json.Marshal(snapshotJob(latest))
+	return string(b)
+}
+
+// CancelDownloadByID aborts a specific queued/active download.
+func CancelDownloadByID(msgID int) {
+	dlMu.Lock()
+	j, ok := dlJobs[msgID]
+	dlMu.Unlock()
+	if !ok {
+		return
+	}
+	j.cancelMu.Lock()
+	if j.cancel != nil {
+		j.cancel()
+	}
+	j.cancelMu.Unlock()
+}
+
+// CancelDownload aborts all active/queued downloads.
+func CancelDownload() {
+	dlMu.Lock()
+	jobs := make([]*downloadJob, 0, len(dlJobs))
+	for _, j := range dlJobs {
+		jobs = append(jobs, j)
+	}
+	dlMu.Unlock()
+	for _, j := range jobs {
+		j.cancelMu.Lock()
+		if j.cancel != nil {
+			j.cancel()
+		}
+		j.cancelMu.Unlock()
+	}
+}
+
+// ClearFinishedDownloads removes completed/failed jobs from memory.
+func ClearFinishedDownloads() {
+	dlMu.Lock()
+	for id, j := range dlJobs {
+		if !j.active.Load() && !j.queued.Load() {
+			delete(dlJobs, id)
+		}
+	}
+	dlMu.Unlock()
 }

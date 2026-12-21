@@ -75,8 +75,10 @@ struct TelegramUser: Codable {
     }
 }
 
-struct DownloadStatus: Codable {
+struct DownloadStatus: Codable, Identifiable {
+    var id: Int { msgId }
     let active: Bool
+    let queued: Bool?
     let msgId: Int
     let filename: String
     let downloaded: Int64
@@ -85,8 +87,21 @@ struct DownloadStatus: Codable {
     let error: String
     let destPath: String
 
+    var isQueued: Bool { queued ?? false }
+    var isRunning: Bool { active || isQueued }
+
     var progress: Double {
         guard total > 0 else { return 0 }
         return min(1.0, Double(downloaded) / Double(total))
+    }
+
+    var formattedProgress: String {
+        let fmt = ByteCountFormatter()
+        fmt.allowedUnits = [.useMB, .useGB]
+        fmt.countStyle = .file
+        if total > 0 {
+            return "\(fmt.string(fromByteCount: downloaded)) / \(fmt.string(fromByteCount: total))"
+        }
+        return fmt.string(fromByteCount: downloaded)
     }
 }

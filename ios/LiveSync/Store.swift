@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import UIKit
 
 @MainActor
 final class AppStore: ObservableObject {
@@ -15,6 +16,9 @@ final class AppStore: ObservableObject {
     @Published var channelUsername: String {
         didSet { UserDefaults.standard.set(channelUsername, forKey: "livesync.channel") }
     }
+    @Published var autoInstallOnComplete: Bool {
+        didSet { UserDefaults.standard.set(autoInstallOnComplete, forKey: "livesync.autoInstall") }
+    }
 
     @Published var isAuthorized = false
     @Published var telegramUser: TelegramUser?
@@ -25,14 +29,19 @@ final class AppStore: ObservableObject {
     @Published var installedApps: [InstalledApp] = []
     @Published var scannedFolderPath: String = ""
     @Published var scannedFolderSource: String = "Not detected yet"
+    @Published var downloadFolderPath: String = ""
+    @Published var downloadFolderLabel: String = "Default (Chrome)"
+
     @Published var channelIPAs: [ChannelIPA] = []
     @Published var isRefreshing = false
     @Published var statusMessage: String?
     @Published var lastError: String?
 
-    @Published var downloadStatus: DownloadStatus?
+    @Published var downloads: [Int: DownloadStatus] = [:]
     @Published var shareFileURL: URL?
 
+    private var installQueue: [URL] = []
+    private var handledDoneIDs: Set<Int> = []
     private var pollTimer: Timer?
 
     enum AuthStage: Equatable {
@@ -47,7 +56,13 @@ final class AppStore: ObservableObject {
         self.apiHash = UserDefaults.standard.string(forKey: "livesync.apiHash") ?? ""
         self.phoneNumber = UserDefaults.standard.string(forKey: "livesync.phone") ?? ""
         self.channelUsername = UserDefaults.standard.string(forKey: "livesync.channel") ?? "blatants"
+        if UserDefaults.standard.object(forKey: "livesync.autoInstall") == nil {
+            self.autoInstallOnComplete = true
+        } else {
+            self.autoInstallOnComplete = UserDefaults.standard.bool(forKey: "livesync.autoInstall")
+        }
 
+        refreshDownloadFolderInfo()
         scanInstalledApps()
         restoreTelegramSession()
     }
@@ -72,6 +87,41 @@ final class AppStore: ObservableObject {
         matches.filter(\.hasUpdate).count
     }
 
+    var activeDownloadCount: Int {
+        downloads.values.filter(\.isRunning).count
+    }
+
+    func downloadState(for msgID: Int) -> DownloadStatus? {
+        downloads[msgID]
+    }
+
+    func refreshDownloadFolderInfo() {
+        if let custom = TelegramService.shared.loadDownloadFolderBookmark() {
+            downloadFolderPath = custom.path
+            downloadFolderLabel = custom.lastPathComponent.isEmpty ? "Custom folder" : custom.lastPathComponent
+        } else {
+            let def = TelegramService.shared.defaultDownloadsDirectoryURL
+            downloadFolderPath = def.path
+            downloadFolderLabel = "Default (Chrome)"
+        }
+    }
+
+    func setDownloadFolder(_ url: URL) {
+        do {
+            try TelegramService.shared.saveDownloadFolderBookmark(url)
+            refreshDownloadFolderInfo()
+            statusMessage = "Download folder set to \(downloadFolderLabel)"
+        } catch {
+            lastError = "Could not save download folder: \(error.localizedDescription)"
+        }
+    }
+
+    func resetDownloadFolder() {
+        TelegramService.shared.resetDownloadFolder()
+        refreshDownloadFolderInfo()
+        statusMessage = "Download folder reset to default Chrome folder"
+    }
+
     func scanInstalledApps() {
         if let bookmarked = LiveContainerScanner.loadBookmarkedURL() {
             let apps = LiveContainerScanner.scanFolder(bookmarked)
@@ -89,14 +139,12 @@ final class AppStore: ObservableObject {
             return
         }
 
-        // Fallback: check LiveSync's own Downloads folder for any .ipa files
-        let downloads = TelegramService.shared.downloadsDirectoryURL
-        let local = LiveContainerScanner.scanFolder(downloads)
+        let local = LiveContainerScanner.scanFolder(TelegramService.shared.downloadsDirectoryURL)
         self.installedApps = local
         self.scannedFolderPath = ""
         self.scannedFolderSource = local.isEmpty
             ? "Pick your LiveContainer folder"
-            : "Local Downloads (\(local.count) IPAs)"
+            : "Local Chrome folder (\(local.count) IPAs)"
     }
 
     func setLiveContainerFolder(_ url: URL) {
@@ -261,37 +309,97 @@ final class AppStore: ObservableObject {
 
     func download(_ ipa: ChannelIPA) {
         lastError = nil
-        let channel = channelUsername
         do {
-            _ = try TelegramService.shared.startDownload(channel: channel, ipa: ipa)
+            _ = try TelegramService.shared.enqueueDownload(channel: channelUsername, ipa: ipa)
             startPollingProgress()
         } catch {
             lastError = error.localizedDescription
         }
     }
 
-    func cancelDownload() {
-        TelegramService.shared.cancelDownload()
+    func downloadAllUpdates() {
+        let toDownload = matches.compactMap { $0.hasUpdate ? $0.latestIPA : nil }
+        guard !toDownload.isEmpty else { return }
+        downloadMultiple(toDownload)
+    }
+
+    func downloadMultiple(_ ipas: [ChannelIPA]) {
+        lastError = nil
+        var count = 0
+        for ipa in ipas {
+            if let existing = downloads[ipa.id], existing.isRunning { continue }
+            do {
+                _ = try TelegramService.shared.enqueueDownload(channel: channelUsername, ipa: ipa)
+                count += 1
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        if count > 0 {
+            statusMessage = "Queued \(count) download\(count == 1 ? "" : "s") → \(downloadFolderLabel)"
+            startPollingProgress()
+        }
+    }
+
+    func cancelDownload(msgID: Int) {
+        TelegramService.shared.cancelDownload(msgID: msgID)
+    }
+
+    func cancelAllDownloads() {
+        TelegramService.shared.cancelAllDownloads()
+    }
+
+    func triggerInstall(for url: URL) {
+        // Queue sequentially so multiple completed downloads never clobber the active share sheet.
+        if shareFileURL == nil {
+            shareFileURL = url
+        } else if !installQueue.contains(url) && shareFileURL != url {
+            installQueue.append(url)
+        }
+    }
+
+    func onShareSheetDismissed() {
+        shareFileURL = nil
+        if !installQueue.isEmpty {
+            let next = installQueue.removeFirst()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                self?.shareFileURL = next
+            }
+        }
     }
 
     private func startPollingProgress() {
-        pollTimer?.invalidate()
+        if pollTimer?.isValid == true { return }
         pollTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: true) { [weak self] timer in
             guard let self else {
                 timer.invalidate()
                 return
             }
             Task { @MainActor in
-                guard let status = TelegramService.shared.downloadProgress() else { return }
-                self.downloadStatus = status
-                if !status.active {
-                    timer.invalidate()
-                    if status.done && !status.destPath.isEmpty {
-                        self.shareFileURL = URL(fileURLWithPath: status.destPath)
-                        self.statusMessage = "Downloaded \(status.filename)"
-                    } else if !status.error.isEmpty {
-                        self.lastError = status.error
+                let list = TelegramService.shared.allDownloads()
+                var map: [Int: DownloadStatus] = [:]
+                var anyRunning = false
+
+                for item in list {
+                    map[item.msgId] = item
+                    if item.isRunning { anyRunning = true }
+
+                    if item.done && !item.destPath.isEmpty && !self.handledDoneIDs.contains(item.msgId) {
+                        self.handledDoneIDs.insert(item.msgId)
+                        let fileURL = URL(fileURLWithPath: item.destPath)
+                        self.statusMessage = "Saved \(item.filename) → \(self.downloadFolderLabel)"
+                        if self.autoInstallOnComplete {
+                            self.triggerInstall(for: fileURL)
+                        }
+                    } else if !item.error.isEmpty && !item.isRunning && item.error != "cancelled" {
+                        self.lastError = "\(item.filename): \(item.error)"
                     }
+                }
+
+                self.downloads = map
+                if !anyRunning {
+                    timer.invalidate()
+                    self.pollTimer = nil
                 }
             }
         }
