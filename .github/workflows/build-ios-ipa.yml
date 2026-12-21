@@ -31,7 +31,6 @@ jobs:
         working-directory: ios/engine
         run: |
           go mod tidy
-          go get -tool golang.org/x/mobile/cmd/gobind
           go get golang.org/x/mobile/bind
           gomobile bind -target=ios -iosversion=15.0 -o ../Engine.xcframework .
 
