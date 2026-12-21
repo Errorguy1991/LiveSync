@@ -49,10 +49,17 @@ struct SettingsView: View {
                     if store.authStage == .awaitingCode {
                         TextField("Enter Telegram OTP code", text: $otpCode)
                             .keyboardType(.numberPad)
-                        Button("Verify Code") {
-                            store.submitCode(otpCode)
+                        HStack(spacing: 12) {
+                            Button("Verify Code") {
+                                store.submitCode(otpCode)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Resend Code") {
+                                otpCode = ""
+                                store.sendLoginCode()
+                            }
+                            .buttonStyle(.bordered)
                         }
-                        .buttonStyle(.borderedProminent)
                     }
 
                     if store.authStage == .awaiting2FA {

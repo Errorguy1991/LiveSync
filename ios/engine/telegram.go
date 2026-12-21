@@ -54,24 +54,30 @@ type DownloadProgress struct {
 }
 
 var (
-	mu          sync.Mutex
-	cfgAPIID    int
-	cfgAPIHash  string
-	cfgSession  string
-	dlCancelMu  sync.Mutex
-	dlCancel    context.CancelFunc
-	dlActive    atomic.Bool
-	dlDone      atomic.Bool
-	dlBytes     atomic.Int64
-	dlTotal     atomic.Int64
-	dlMsgID     atomic.Int64
-	dlFilename  atomic.Value
-	dlDestPath  atomic.Value
-	dlErrMsg    atomic.Value
-	versionRe   = regexp.MustCompile(`(?i)(?:^|[\s_\-v])(\d+(?:\.\d+){1,3})(?:$|[\s_\-\.\(])`)
-	cleanExtRe  = regexp.MustCompile(`(?i)\.ipa$`)
-	cleanSepRe  = regexp.MustCompile(`[_\-\.]+`)
-	multiSpcRe  = regexp.MustCompile(`\s+`)
+	mu           sync.Mutex
+	cfgAPIID     int
+	cfgAPIHash   string
+	cfgSession   string
+	authMu       sync.Mutex
+	authClient   *telegram.Client
+	authCancel   context.CancelFunc
+	authReadyCh  chan struct{}
+	authDoneCh   chan struct{}
+	authRunErr   error
+	dlCancelMu   sync.Mutex
+	dlCancel     context.CancelFunc
+	dlActive     atomic.Bool
+	dlDone       atomic.Bool
+	dlBytes      atomic.Int64
+	dlTotal      atomic.Int64
+	dlMsgID      atomic.Int64
+	dlFilename   atomic.Value
+	dlDestPath   atomic.Value
+	dlErrMsg     atomic.Value
+	versionRe    = regexp.MustCompile(`(?i)(?:^|[\s_\-v])(\d+(?:\.\d+){1,3})(?:$|[\s_\-\.\(])`)
+	cleanExtRe   = regexp.MustCompile(`(?i)\.ipa$`)
+	cleanSepRe   = regexp.MustCompile(`[_\-\.]+`)
+	multiSpcRe   = regexp.MustCompile(`\s+`)
 )
 
 func init() {
@@ -154,34 +160,116 @@ func IsAuthorized() bool {
 	return authorized
 }
 
+func stopAuthClientLocked() {
+	if authCancel != nil {
+		authCancel()
+		authCancel = nil
+	}
+	if authDoneCh != nil {
+		done := authDoneCh
+		authDoneCh = nil
+		authClient = nil
+		authReadyCh = nil
+		<-done
+	}
+}
+
+func ensureAuthClient() (*telegram.Client, error) {
+	authMu.Lock()
+	defer authMu.Unlock()
+	if authClient != nil && authReadyCh != nil {
+		select {
+		case <-authDoneCh:
+			// Previous client exited, restart below.
+			authClient = nil
+			authCancel = nil
+			authReadyCh = nil
+			authDoneCh = nil
+		default:
+			return authClient, nil
+		}
+	}
+
+	client, err := newClient()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	done := make(chan struct{})
+	authClient = client
+	authCancel = cancel
+	authReadyCh = ready
+	authDoneCh = done
+	authRunErr = nil
+
+	go func() {
+		defer close(done)
+		err := client.Run(ctx, func(runCtx context.Context) error {
+			close(ready)
+			<-runCtx.Done()
+			return nil
+		})
+		if err != nil && !errors.Is(err, context.Canceled) {
+			authMu.Lock()
+			authRunErr = err
+			authMu.Unlock()
+		}
+	}()
+
+	select {
+	case <-ready:
+		return client, nil
+	case <-done:
+		authMu.Lock()
+		runErr := authRunErr
+		authClient = nil
+		authCancel = nil
+		authReadyCh = nil
+		authDoneCh = nil
+		authMu.Unlock()
+		if runErr != nil {
+			return nil, runErr
+		}
+		return nil, errors.New("telegram connection closed during initialization")
+	case <-time.After(30 * time.Second):
+		stopAuthClientLocked()
+		return nil, errors.New("timed out connecting to Telegram")
+	}
+}
+
+func closeAuthClient() {
+	authMu.Lock()
+	defer authMu.Unlock()
+	stopAuthClientLocked()
+}
+
 // SendCode sends a Telegram login OTP to the given phone number (E.164 format, e.g. +447554466650).
-// Returns the phoneCodeHash needed for SignIn.
+// Keeps the MTProto connection alive so SignIn uses the exact same auth session & auth_key.
 func SendCode(phone string) (string, error) {
 	phone = strings.TrimSpace(phone)
 	if phone == "" {
 		return "", errors.New("phone number is required")
 	}
-	var hash string
-	err := withClient(45*time.Second, func(ctx context.Context, client *telegram.Client) error {
-		sent, err := client.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
-		if err != nil {
-			return err
-		}
-		switch s := sent.(type) {
-		case *tg.AuthSentCode:
-			hash = s.PhoneCodeHash
-			return nil
-		default:
-			return fmt.Errorf("unexpected SendCode response: %T", sent)
-		}
-	})
+	client, err := ensureAuthClient()
 	if err != nil {
 		return "", err
 	}
-	return hash, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	sent, err := client.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
+	if err != nil {
+		return "", err
+	}
+	switch s := sent.(type) {
+	case *tg.AuthSentCode:
+		return s.PhoneCodeHash, nil
+	default:
+		return "", fmt.Errorf("unexpected SendCode response: %T", sent)
+	}
 }
 
-// SignIn completes login using the OTP code and phoneCodeHash from SendCode.
+// SignIn completes login using the OTP code and phoneCodeHash from SendCode on the same live MTProto session.
 // Returns "OK" on success or "NEED_2FA" if a cloud password is required.
 func SignIn(phone string, code string, phoneCodeHash string) (string, error) {
 	phone = strings.TrimSpace(phone)
@@ -190,22 +278,22 @@ func SignIn(phone string, code string, phoneCodeHash string) (string, error) {
 	if phone == "" || code == "" || phoneCodeHash == "" {
 		return "", errors.New("phone, code, and phoneCodeHash are required")
 	}
-	result := "OK"
-	err := withClient(45*time.Second, func(ctx context.Context, client *telegram.Client) error {
-		_, err := client.Auth().SignIn(ctx, phone, code, phoneCodeHash)
-		if err != nil {
-			if errors.Is(err, auth.ErrPasswordAuthNeeded) {
-				result = "NEED_2FA"
-				return nil
-			}
-			return err
-		}
-		return nil
-	})
+	client, err := ensureAuthClient()
 	if err != nil {
 		return "", err
 	}
-	return result, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	_, err = client.Auth().SignIn(ctx, phone, code, phoneCodeHash)
+	if err != nil {
+		if errors.Is(err, auth.ErrPasswordAuthNeeded) {
+			return "NEED_2FA", nil
+		}
+		return "", err
+	}
+	// Close auth client so session storage flushes cleanly to disk.
+	closeAuthClient()
+	return "OK", nil
 }
 
 // CheckPassword verifies the Telegram 2FA cloud password.
@@ -213,13 +301,17 @@ func CheckPassword(password string) (string, error) {
 	if password == "" {
 		return "", errors.New("password is required")
 	}
-	err := withClient(45*time.Second, func(ctx context.Context, client *telegram.Client) error {
-		_, err := client.Auth().Password(ctx, password)
-		return err
-	})
+	client, err := ensureAuthClient()
 	if err != nil {
 		return "", err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	_, err = client.Auth().Password(ctx, password)
+	if err != nil {
+		return "", err
+	}
+	closeAuthClient()
 	return "OK", nil
 }
 
@@ -252,6 +344,7 @@ func GetMe() (string, error) {
 
 // Logout logs out of Telegram and removes the local session file.
 func Logout() error {
+	closeAuthClient()
 	mu.Lock()
 	sessPath := cfgSession
 	mu.Unlock()
