@@ -527,8 +527,8 @@ func StartDownloadIPA(channelUsername string, msgID int, destPath string) error 
 				return fmt.Errorf("create file: %w", err)
 			}
 			pw := &progressWriter{w: out}
-			d := downloader.NewDownloader().WithPartSize(512 * 1024).WithThreads(4)
-			_, dlErr := d.Download(api, doc.AsInputDocumentFileLocation()).Stream(runCtx, pw)
+			d := downloader.NewDownloader().WithPartSize(512 * 1024)
+			_, dlErr := d.Download(api, doc.AsInputDocumentFileLocation()).WithThreads(4).Stream(runCtx, pw)
 			closeErr := out.Close()
 			if dlErr != nil {
 				_ = os.Remove(tmpPath)
