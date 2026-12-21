@@ -32,7 +32,7 @@ jobs:
         run: |
           go mod tidy
           go get golang.org/x/mobile/bind
-          gomobile bind -target=ios -iosversion=15.0 -o ../Engine.xcframework .
+          gomobile bind -v -target=ios/arm64 -iosversion=15.0 -o ../Engine.xcframework .
 
       - name: Install XcodeGen
         run: brew install xcodegen
