@@ -89,13 +89,28 @@ final class TelegramService {
         EngineIsAuthorized()
     }
 
-    func sendCode(phone: String) throws -> String {
+    func sendCode(phone: String) throws -> SendCodeInfo {
         var error: NSError?
-        let hash = EngineSendCode(phone, &error)
+        let json = EngineSendCodeDetailed(phone, &error)
         if let error {
             throw TelegramBridgeError.message(error.localizedDescription)
         }
-        return hash
+        guard let data = json.data(using: .utf8) else {
+            throw TelegramBridgeError.message("Invalid SendCode response")
+        }
+        return try JSONDecoder().decode(SendCodeInfo.self, from: data)
+    }
+
+    func resendCode(phone: String, phoneCodeHash: String) throws -> SendCodeInfo {
+        var error: NSError?
+        let json = EngineResendCode(phone, phoneCodeHash, &error)
+        if let error {
+            throw TelegramBridgeError.message(error.localizedDescription)
+        }
+        guard let data = json.data(using: .utf8) else {
+            throw TelegramBridgeError.message("Invalid ResendCode response")
+        }
+        return try JSONDecoder().decode(SendCodeInfo.self, from: data)
     }
 
     func signIn(phone: String, code: String, phoneCodeHash: String) throws -> String {

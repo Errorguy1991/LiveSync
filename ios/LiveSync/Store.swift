@@ -207,11 +207,12 @@ final class AppStore: ObservableObject {
         Task.detached {
             do {
                 try TelegramService.shared.configure(apiID: apiID, apiHash: hash)
-                let codeHash = try TelegramService.shared.sendCode(phone: phone)
+                let info = try TelegramService.shared.sendCode(phone: phone)
+                let nextHint = info.nextType.isEmpty ? "" : " (tap Resend for \(info.nextType))"
                 await MainActor.run {
-                    self.pendingPhoneCodeHash = codeHash
+                    self.pendingPhoneCodeHash = info.phoneCodeHash
                     self.authStage = .awaitingCode
-                    self.authMessage = "OTP code sent to \(phone). Enter it below."
+                    self.authMessage = "Sent via \(info.delivery)\(nextHint)."
                 }
             } catch {
                 await MainActor.run {
@@ -219,6 +220,39 @@ final class AppStore: ObservableObject {
                 }
             }
         }
+    }
+
+    func resendLoginCode() {
+        lastError = nil
+        authMessage = nil
+        let phone = phoneNumber.trimmingCharacters(in: .whitespaces)
+        let hash = pendingPhoneCodeHash
+        guard !phone.isEmpty, !hash.isEmpty else {
+            sendLoginCode()
+            return
+        }
+        Task.detached {
+            do {
+                let info = try TelegramService.shared.resendCode(phone: phone, phoneCodeHash: hash)
+                let nextHint = info.nextType.isEmpty ? "" : " (next: \(info.nextType))"
+                await MainActor.run {
+                    self.pendingPhoneCodeHash = info.phoneCodeHash
+                    self.authStage = .awaitingCode
+                    self.authMessage = "Resent via \(info.delivery)\(nextHint)."
+                }
+            } catch {
+                await MainActor.run {
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func resetLoginFlow() {
+        authStage = .idle
+        pendingPhoneCodeHash = ""
+        authMessage = nil
+        lastError = nil
     }
 
     func submitCode(_ code: String) {

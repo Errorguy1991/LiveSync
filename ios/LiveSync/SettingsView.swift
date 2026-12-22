@@ -57,9 +57,15 @@ struct SettingsView: View {
                             .buttonStyle(.borderedProminent)
                             Button("Resend Code") {
                                 otpCode = ""
-                                store.sendLoginCode()
+                                store.resendLoginCode()
                             }
                             .buttonStyle(.bordered)
+                            Button("Reset") {
+                                otpCode = ""
+                                store.resetLoginFlow()
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundColor(.secondary)
                         }
                     }
 

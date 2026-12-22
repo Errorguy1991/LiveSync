@@ -75,6 +75,13 @@ struct TelegramUser: Codable {
     }
 }
 
+struct SendCodeInfo: Codable {
+    let phoneCodeHash: String
+    let delivery: String
+    let nextType: String
+    let timeout: Int
+}
+
 struct DownloadStatus: Codable, Identifiable {
     var id: Int { msgId }
     let active: Bool

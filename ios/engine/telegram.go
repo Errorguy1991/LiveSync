@@ -251,13 +251,79 @@ func closeAuthClient() {
 	stopAuthClientLocked()
 }
 
+// SendCodeResult describes the exact delivery channel returned by Telegram.
+type SendCodeResult struct {
+	PhoneCodeHash string `json:"phoneCodeHash"`
+	Delivery      string `json:"delivery"`
+	NextType      string `json:"nextType"`
+	Timeout       int    `json:"timeout"`
+}
+
+func describeSentCodeType(t tg.AuthSentCodeTypeClass) string {
+	switch t.(type) {
+	case *tg.AuthSentCodeTypeApp:
+		return "Telegram app chat (from 'Telegram' / 777000)"
+	case *tg.AuthSentCodeTypeSMS:
+		return "SMS text message"
+	case *tg.AuthSentCodeTypeCall:
+		return "phone call"
+	case *tg.AuthSentCodeTypeFlashCall:
+		return "flash call"
+	case *tg.AuthSentCodeTypeMissedCall:
+		return "missed call"
+	case *tg.AuthSentCodeTypeEmailCode:
+		return "email"
+	case *tg.AuthSentCodeTypeFragmentSMS:
+		return "Fragment SMS"
+	default:
+		return fmt.Sprintf("Telegram (%T)", t)
+	}
+}
+
+func describeNextCodeType(t tg.AuthCodeTypeClass) string {
+	switch t.(type) {
+	case *tg.AuthCodeTypeSMS:
+		return "SMS"
+	case *tg.AuthCodeTypeCall:
+		return "call"
+	case *tg.AuthCodeTypeFlashCall:
+		return "flash call"
+	case *tg.AuthCodeTypeMissedCall:
+		return "missed call"
+	case *tg.AuthCodeTypeFragmentSMS:
+		return "Fragment SMS"
+	default:
+		return ""
+	}
+}
+
+func marshalSentCode(sent tg.AuthSentCodeClass) (string, error) {
+	switch s := sent.(type) {
+	case *tg.AuthSentCode:
+		res := SendCodeResult{
+			PhoneCodeHash: s.PhoneCodeHash,
+			Delivery:      describeSentCodeType(s.Type),
+			NextType:      describeNextCodeType(s.NextType),
+			Timeout:       s.Timeout,
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			return "", err
+		}
+		return string(b), nil
+	default:
+		return "", fmt.Errorf("unexpected SendCode response: %T", sent)
+	}
+}
+
 // SendCode sends a Telegram login OTP to the given phone number (E.164 format, e.g. +447554466650).
-// Keeps the MTProto connection alive so SignIn uses the exact same auth session & auth_key.
+// Starts a fresh live MTProto connection so ResendCode/SignIn use the exact same auth session & auth_key.
 func SendCode(phone string) (string, error) {
 	phone = strings.TrimSpace(phone)
 	if phone == "" {
 		return "", errors.New("phone number is required")
 	}
+	closeAuthClient()
 	client, err := ensureAuthClient()
 	if err != nil {
 		return "", err
@@ -274,6 +340,49 @@ func SendCode(phone string) (string, error) {
 	default:
 		return "", fmt.Errorf("unexpected SendCode response: %T", sent)
 	}
+}
+
+// SendCodeDetailed sends a login OTP on a fresh live connection and returns JSON with exact delivery method.
+func SendCodeDetailed(phone string) (string, error) {
+	phone = strings.TrimSpace(phone)
+	if phone == "" {
+		return "", errors.New("phone number is required")
+	}
+	closeAuthClient()
+	client, err := ensureAuthClient()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	sent, err := client.Auth().SendCode(ctx, phone, auth.SendCodeOptions{})
+	if err != nil {
+		return "", err
+	}
+	return marshalSentCode(sent)
+}
+
+// ResendCode invokes Telegram's auth.resendCode to escalate delivery (e.g. from in-app chat to SMS).
+func ResendCode(phone string, phoneCodeHash string) (string, error) {
+	phone = strings.TrimSpace(phone)
+	phoneCodeHash = strings.TrimSpace(phoneCodeHash)
+	if phone == "" || phoneCodeHash == "" {
+		return "", errors.New("phone and phoneCodeHash are required")
+	}
+	client, err := ensureAuthClient()
+	if err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	sent, err := client.API().AuthResendCode(ctx, &tg.AuthResendCodeRequest{
+		PhoneNumber:   phone,
+		PhoneCodeHash: phoneCodeHash,
+	})
+	if err != nil {
+		return "", err
+	}
+	return marshalSentCode(sent)
 }
 
 // SignIn completes login using the OTP code and phoneCodeHash from SendCode on the same live MTProto session.
