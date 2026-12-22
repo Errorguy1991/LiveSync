@@ -131,6 +131,24 @@ final class TelegramService {
         return result
     }
 
+    func startQRLogin() throws {
+        var error: NSError?
+        EngineStartQRLogin(&error)
+        if let error {
+            throw TelegramBridgeError.message(error.localizedDescription)
+        }
+    }
+
+    func qrLoginStatus() -> QRLoginState? {
+        let json = EngineGetQRLoginStatus()
+        guard let data = json.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(QRLoginState.self, from: data)
+    }
+
+    func cancelQRLogin() {
+        EngineCancelQRLogin()
+    }
+
     func getMe() throws -> TelegramUser {
         var error: NSError?
         let json = EngineGetMe(&error)

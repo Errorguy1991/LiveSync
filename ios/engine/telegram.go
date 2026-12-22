@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -410,6 +411,163 @@ func SignIn(phone string, code string, phoneCodeHash string) (string, error) {
 	// Close auth client so session storage flushes cleanly to disk.
 	closeAuthClient()
 	return "OK", nil
+}
+
+// QRLoginStatus holds live QR code login state.
+type QRLoginStatus struct {
+	Active bool   `json:"active"`
+	Status string `json:"status"` // "", "WAITING", "OK", "NEED_2FA", "ERROR"
+	URL    string `json:"url"`
+	Error  string `json:"error"`
+}
+
+var (
+	qrMu     sync.Mutex
+	qrCancel context.CancelFunc
+	qrActive bool
+	qrStatus string
+	qrURL    string
+	qrErrMsg string
+)
+
+func setQRState(active bool, status, url, errMsg string) {
+	qrMu.Lock()
+	qrActive = active
+	qrStatus = status
+	qrURL = url
+	qrErrMsg = errMsg
+	qrMu.Unlock()
+}
+
+// StartQRLogin starts Telegram QR code login (auth.exportLoginToken) without needing SMS/OTP.
+func StartQRLogin() error {
+	CancelQRLogin()
+	closeAuthClient()
+
+	mu.Lock()
+	apiID := cfgAPIID
+	apiHash := cfgAPIHash
+	mu.Unlock()
+	if apiID <= 0 || apiHash == "" {
+		return errors.New("configure API ID and API Hash first")
+	}
+
+	client, err := ensureAuthClient()
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	qrMu.Lock()
+	qrCancel = cancel
+	qrActive = true
+	qrStatus = "STARTING"
+	qrURL = ""
+	qrErrMsg = ""
+	qrMu.Unlock()
+
+	go func() {
+		defer func() {
+			cancel()
+			qrMu.Lock()
+			qrCancel = nil
+			qrActive = false
+			qrMu.Unlock()
+		}()
+
+		for {
+			select {
+			case <-ctx.Done():
+				qrMu.Lock()
+				if qrStatus != "OK" && qrStatus != "NEED_2FA" {
+					qrStatus = "ERROR"
+					qrErrMsg = "QR login expired. Tap again for a new code."
+				}
+				qrMu.Unlock()
+				return
+			default:
+			}
+
+			res, err := client.API().AuthExportLoginToken(ctx, &tg.AuthExportLoginTokenRequest{
+				APIID:   apiID,
+				APIHash: apiHash,
+			})
+			if err != nil {
+				if strings.Contains(err.Error(), "SESSION_PASSWORD_NEEDED") {
+					setQRState(false, "NEED_2FA", "", "")
+					return
+				}
+				if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+					return
+				}
+				setQRState(false, "ERROR", "", err.Error())
+				return
+			}
+
+			switch r := res.(type) {
+			case *tg.AuthLoginToken:
+				encoded := base64.RawURLEncoding.EncodeToString(r.Token)
+				setQRState(true, "WAITING", "tg://login?token="+encoded, "")
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(2 * time.Second):
+				}
+			case *tg.AuthLoginTokenMigrateTo:
+				if err := client.MigrateTo(ctx, r.DCID); err != nil {
+					setQRState(false, "ERROR", "", fmt.Sprintf("DC migrate failed: %v", err))
+					return
+				}
+				imp, err := client.API().AuthImportLoginToken(ctx, r.Token)
+				if err != nil {
+					if strings.Contains(err.Error(), "SESSION_PASSWORD_NEEDED") {
+						setQRState(false, "NEED_2FA", "", "")
+						return
+					}
+					setQRState(false, "ERROR", "", err.Error())
+					return
+				}
+				if _, ok := imp.(*tg.AuthLoginTokenSuccess); ok {
+					setQRState(false, "OK", "", "")
+					closeAuthClient()
+					return
+				}
+			case *tg.AuthLoginTokenSuccess:
+				setQRState(false, "OK", "", "")
+				closeAuthClient()
+				return
+			default:
+				setQRState(false, "ERROR", "", fmt.Sprintf("unexpected QR response: %T", res))
+				return
+			}
+		}
+	}()
+	return nil
+}
+
+// GetQRLoginStatus returns JSON describing the active/last QR login attempt.
+func GetQRLoginStatus() string {
+	qrMu.Lock()
+	s := QRLoginStatus{
+		Active: qrActive,
+		Status: qrStatus,
+		URL:    qrURL,
+		Error:  qrErrMsg,
+	}
+	qrMu.Unlock()
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// CancelQRLogin stops any active QR login polling loop.
+func CancelQRLogin() {
+	qrMu.Lock()
+	if qrCancel != nil {
+		qrCancel()
+		qrCancel = nil
+	}
+	qrActive = false
+	qrMu.Unlock()
 }
 
 // CheckPassword verifies the Telegram 2FA cloud password.

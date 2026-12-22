@@ -1,4 +1,37 @@
 import SwiftUI
+import CoreImage.CIFilterBuiltins
+
+struct QRCodeView: View {
+    let string: String
+    private let context = CIContext()
+    private let filter = CIFilter.qrCodeGenerator()
+
+    var body: some View {
+        if let image = generateQRCode(from: string) {
+            Image(uiImage: image)
+                .interpolation(.none)
+                .resizable()
+                .scaledToFit()
+                .padding(12)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        } else {
+            ProgressView()
+                .frame(width: 220, height: 220)
+        }
+    }
+
+    private func generateQRCode(from text: String) -> UIImage? {
+        filter.message = Data(text.utf8)
+        filter.correctionLevel = "M"
+        guard let outputImage = filter.outputImage else { return nil }
+        let scaled = outputImage.transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        if let cgimg = context.createCGImage(scaled, from: scaled.extent) {
+            return UIImage(cgImage: cgimg)
+        }
+        return nil
+    }
+}
 
 struct SettingsView: View {
     @EnvironmentObject var store: AppStore
@@ -9,7 +42,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section(header: Text("Telegram Account"), footer: Text("Get your free API ID and API Hash at my.telegram.org → API development tools. Everything stays strictly on your iPad.")) {
+            Section(header: Text("Telegram Account"), footer: Text("Get your free API ID and API Hash at my.telegram.org → API development tools. QR login skips SMS/OTP completely.")) {
                 if store.isAuthorized {
                     HStack {
                         Image(systemName: "checkmark.circle.fill")
@@ -35,19 +68,54 @@ struct SettingsView: View {
                     SecureField("API Hash", text: $store.apiHash)
                         .autocapitalization(.none)
                         .disableAutocorrection(true)
-                    TextField("Phone (+44...)", text: $store.phoneNumber)
-                        .keyboardType(.phonePad)
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
 
                     if store.authStage == .idle {
-                        Button("Send OTP Code") {
-                            store.sendLoginCode()
+                        Button {
+                            store.startQRLogin()
+                        } label: {
+                            Label("Login with QR Code (No OTP Needed)", systemImage: "qrcode")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+
+                        TextField("Phone (+44...) — optional", text: $store.phoneNumber)
+                            .keyboardType(.phonePad)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
+                        Button("Send OTP Code Instead") {
+                            store.sendLoginCode()
+                        }
+                        .buttonStyle(.bordered)
+                    }
+
+                    if store.authStage == .awaitingQR {
+                        VStack(spacing: 12) {
+                            if !store.qrLoginURL.isEmpty {
+                                QRCodeView(string: store.qrLoginURL)
+                                    .frame(width: 220, height: 220)
+                            } else {
+                                ProgressView("Generating QR Code...")
+                                    .frame(height: 180)
+                            }
+                            Text("Open Telegram on your phone → Settings → Devices → Link Desktop Device → scan this code.")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                            Button("Cancel QR Login", role: .cancel) {
+                                store.cancelQRLogin()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
                     }
 
                     if store.authStage == .awaitingCode {
+                        TextField("Phone (+44...)", text: $store.phoneNumber)
+                            .keyboardType(.phonePad)
+                            .autocapitalization(.none)
+                            .disableAutocorrection(true)
                         TextField("Enter Telegram OTP code", text: $otpCode)
                             .keyboardType(.numberPad)
                         HStack(spacing: 12) {
@@ -67,6 +135,13 @@ struct SettingsView: View {
                             .buttonStyle(.borderless)
                             .foregroundColor(.secondary)
                         }
+                        Button {
+                            otpCode = ""
+                            store.startQRLogin()
+                        } label: {
+                            Label("Switch to QR Code Login", systemImage: "qrcode")
+                        }
+                        .buttonStyle(.bordered)
                     }
 
                     if store.authStage == .awaiting2FA {

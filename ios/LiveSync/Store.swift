@@ -25,6 +25,8 @@ final class AppStore: ObservableObject {
     @Published var authStage: AuthStage = .idle
     @Published var pendingPhoneCodeHash = ""
     @Published var authMessage: String?
+    @Published var qrLoginURL: String = ""
+    @Published var isQRLoginActive = false
 
     @Published var installedApps: [InstalledApp] = []
     @Published var scannedFolderPath: String = ""
@@ -43,9 +45,11 @@ final class AppStore: ObservableObject {
     private var installQueue: [URL] = []
     private var handledDoneIDs: Set<Int> = []
     private var pollTimer: Timer?
+    private var qrPollTimer: Timer?
 
     enum AuthStage: Equatable {
         case idle
+        case awaitingQR
         case awaitingCode
         case awaiting2FA
         case signedIn
@@ -249,10 +253,102 @@ final class AppStore: ObservableObject {
     }
 
     func resetLoginFlow() {
+        cancelQRLogin()
         authStage = .idle
         pendingPhoneCodeHash = ""
         authMessage = nil
         lastError = nil
+    }
+
+    func startQRLogin() {
+        lastError = nil
+        authMessage = nil
+        guard let apiID = Int(apiIDText.trimmingCharacters(in: .whitespaces)), apiID > 0 else {
+            lastError = "Enter your numeric Telegram API ID from my.telegram.org."
+            return
+        }
+        let hash = apiHash.trimmingCharacters(in: .whitespaces)
+        guard !hash.isEmpty else {
+            lastError = "Enter your Telegram API Hash from my.telegram.org."
+            return
+        }
+        isQRLoginActive = true
+        qrLoginURL = ""
+        authStage = .awaitingQR
+        authMessage = "Generating Telegram QR code..."
+
+        Task.detached {
+            do {
+                try TelegramService.shared.configure(apiID: apiID, apiHash: hash)
+                try TelegramService.shared.startQRLogin()
+                await MainActor.run {
+                    self.startPollingQR()
+                }
+            } catch {
+                await MainActor.run {
+                    self.isQRLoginActive = false
+                    self.authStage = .idle
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func cancelQRLogin() {
+        qrPollTimer?.invalidate()
+        qrPollTimer = nil
+        TelegramService.shared.cancelQRLogin()
+        isQRLoginActive = false
+        qrLoginURL = ""
+        if authStage == .awaitingQR {
+            authStage = .idle
+        }
+    }
+
+    private func startPollingQR() {
+        qrPollTimer?.invalidate()
+        qrPollTimer = Timer.scheduledTimer(withTimeInterval: 0.7, repeats: true) { [weak self] timer in
+            guard let self else {
+                timer.invalidate()
+                return
+            }
+            Task { @MainActor in
+                guard let st = TelegramService.shared.qrLoginStatus() else { return }
+                if !st.url.isEmpty {
+                    self.qrLoginURL = st.url
+                    self.authMessage = "Scan with Telegram on your phone: Settings → Devices → Link Desktop Device"
+                }
+                switch st.status {
+                case "OK":
+                    timer.invalidate()
+                    self.qrPollTimer = nil
+                    self.isQRLoginActive = false
+                    self.qrLoginURL = ""
+                    let me = try? await Task.detached { try TelegramService.shared.getMe() }.value
+                    self.isAuthorized = true
+                    self.telegramUser = me
+                    self.authStage = .signedIn
+                    self.authMessage = "Signed in via QR Code!"
+                    await self.refreshChannel()
+                case "NEED_2FA":
+                    timer.invalidate()
+                    self.qrPollTimer = nil
+                    self.isQRLoginActive = false
+                    self.qrLoginURL = ""
+                    self.authStage = .awaiting2FA
+                    self.authMessage = "QR scanned! Enter your Telegram 2FA cloud password."
+                case "ERROR":
+                    timer.invalidate()
+                    self.qrPollTimer = nil
+                    self.isQRLoginActive = false
+                    self.qrLoginURL = ""
+                    self.authStage = .idle
+                    self.lastError = st.error.isEmpty ? "QR login failed." : st.error
+                default:
+                    break
+                }
+            }
+        }
     }
 
     func submitCode(_ code: String) {

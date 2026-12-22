@@ -82,6 +82,13 @@ struct SendCodeInfo: Codable {
     let timeout: Int
 }
 
+struct QRLoginState: Codable {
+    let active: Bool
+    let status: String
+    let url: String
+    let error: String
+}
+
 struct DownloadStatus: Codable, Identifiable {
     var id: Int { msgId }
     let active: Bool
