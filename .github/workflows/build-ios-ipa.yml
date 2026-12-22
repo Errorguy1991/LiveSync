@@ -60,6 +60,9 @@ jobs:
       - name: Package .ipa for LiveContainer / SideStore / Sideloadly
         working-directory: ios
         run: |
+          VERSION=$(grep -E 'MARKETING_VERSION:' project.yml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          if [ -z "$VERSION" ]; then VERSION="0.0.0"; fi
+          IPA_NAME="LiveSync-v${VERSION}-iOS-iPadOS.ipa"
           APP_PATH="build/Build/Products/Release-iphoneos/LiveSync.app"
           if [ ! -d "$APP_PATH" ]; then
             echo "Error: LiveSync.app not found at $APP_PATH"
@@ -68,13 +71,15 @@ jobs:
           mkdir -p ipa_stage/Payload
           cp -R "$APP_PATH" ipa_stage/Payload/
           cd ipa_stage
-          zip -r -y "../LiveSync-iOS-iPadOS.ipa" Payload
+          zip -r -y "../$IPA_NAME" Payload
           cd ..
-          ls -lh LiveSync-iOS-iPadOS.ipa
+          ls -lh "$IPA_NAME"
+          echo "IPA_NAME=$IPA_NAME" >> $GITHUB_ENV
+          echo "APP_VERSION=$VERSION" >> $GITHUB_ENV
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: LiveSync-iOS-iPadOS-IPA
-          path: ios/LiveSync-iOS-iPadOS.ipa
+          name: LiveSync-v${{ env.APP_VERSION }}-iOS-iPadOS-IPA
+          path: ios/${{ env.IPA_NAME }}
           retention-days: 90
