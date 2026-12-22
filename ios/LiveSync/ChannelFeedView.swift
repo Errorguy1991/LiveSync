@@ -60,7 +60,7 @@ struct ChannelFeedView: View {
                         }
                     }
                     .padding()
-                    .padding(.bottom, 72)
+                    .padding(.bottom, 16)
                 }
                 .background(Color(.systemGroupedBackground))
                 .searchable(text: $query, prompt: "Search IPAs in @\(store.channelUsername)")
@@ -122,6 +122,7 @@ private struct ChannelIPACard: View {
                 Spacer(minLength: 0)
             }
 
+            let localFile = store.localIPAURL(for: ipa)
             if let dl, dl.isRunning {
                 ProgressView(value: dl.total > 0 ? dl.progress : 0)
                     .progressViewStyle(.linear)
@@ -136,17 +137,27 @@ private struct ChannelIPACard: View {
                     .font(.caption2.weight(.semibold))
                     .foregroundColor(.red)
                 }
-            } else if let dl, dl.done, !dl.destPath.isEmpty {
-                Button {
-                    store.triggerInstall(for: URL(fileURLWithPath: dl.destPath))
-                } label: {
-                    Label("Install", systemImage: "arrow.up.forward.app.fill")
-                        .font(.caption.weight(.semibold))
-                        .frame(maxWidth: .infinity)
+            } else if let localFile {
+                HStack(spacing: 8) {
+                    Button {
+                        store.triggerInstall(for: localFile)
+                    } label: {
+                        Label("Install", systemImage: "arrow.up.forward.app.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+                    Button(role: .destructive) {
+                        store.deleteDownloadedIPA(for: ipa)
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .controlSize(.small)
             } else {
                 HStack {
                     Text(ipa.formattedSize)

@@ -183,4 +183,27 @@ final class TelegramService {
     func clearFinishedDownloads() {
         EngineClearFinishedDownloads()
     }
+
+    func localIPAURL(for ipa: ChannelIPA) -> URL? {
+        let dir = downloadsDirectoryURL
+        if activeScopedURL == nil, let bookmarked = loadDownloadFolderBookmark() {
+            if bookmarked.startAccessingSecurityScopedResource() {
+                activeScopedURL = bookmarked
+            }
+        }
+        let safeName = ipa.filename.replacingOccurrences(of: "/", with: "_")
+        let url = dir.appendingPathComponent(safeName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func deleteLocalIPA(at url: URL) throws {
+        if activeScopedURL == nil, let bookmarked = loadDownloadFolderBookmark() {
+            if bookmarked.startAccessingSecurityScopedResource() {
+                activeScopedURL = bookmarked
+            }
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
 }

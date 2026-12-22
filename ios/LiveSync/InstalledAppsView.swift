@@ -119,7 +119,7 @@ struct InstalledAppsView: View {
                 }
             }
             .padding()
-            .padding(.bottom, 72)
+            .padding(.bottom, 16)
         }
         .background(Color(.systemGroupedBackground))
         .navigationTitle("LiveSync")
@@ -195,6 +195,7 @@ private struct AppMatchCard: View {
             }
 
             if let ipa = match.latestIPA {
+                let localFile = store.localIPAURL(for: ipa)
                 if let dl, dl.isRunning {
                     VStack(spacing: 4) {
                         ProgressView(value: dl.total > 0 ? dl.progress : 0)
@@ -211,10 +212,32 @@ private struct AppMatchCard: View {
                             .foregroundColor(.red)
                         }
                     }
-                } else if let dl, dl.done, !dl.destPath.isEmpty {
+                } else if !match.hasUpdate, let localFile {
+                    // Up to date and downloaded IPA is still on disk -> offer Delete IPA (and quick re-install).
+                    HStack(spacing: 8) {
+                        Button(role: .destructive) {
+                            store.deleteDownloadedIPA(for: ipa)
+                        } label: {
+                            Label("Delete IPA", systemImage: "trash")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.red)
+                        .controlSize(.small)
+                        Button {
+                            store.triggerInstall(for: localFile)
+                        } label: {
+                            Image(systemName: "arrow.up.forward.app")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                } else if let localFile {
                     HStack(spacing: 8) {
                         Button {
-                            store.triggerInstall(for: URL(fileURLWithPath: dl.destPath))
+                            store.triggerInstall(for: localFile)
                         } label: {
                             Label("Install", systemImage: "arrow.up.forward.app.fill")
                                 .font(.caption.weight(.semibold))
@@ -222,6 +245,14 @@ private struct AppMatchCard: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.green)
+                        .controlSize(.small)
+                        Button(role: .destructive) {
+                            store.deleteDownloadedIPA(for: ipa)
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
                 } else {

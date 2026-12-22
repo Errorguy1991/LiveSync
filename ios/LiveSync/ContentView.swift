@@ -40,10 +40,6 @@ struct ContentView: View {
             }
             .tag(Tab.settings)
         }
-        .overlay(alignment: .bottom) {
-            DownloadBannerView()
-                .padding(.bottom, 54)
-        }
         .sheet(isPresented: Binding(
             get: { store.shareFileURL != nil },
             set: { if !$0 { store.onShareSheetDismissed() } }

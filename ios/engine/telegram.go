@@ -528,13 +528,13 @@ func ListChannelIPAs(channelUsername string, limit int) (string, error) {
 	return string(data), nil
 }
 
-type progressWriter struct {
-	w   io.Writer
+type progressWriterAt struct {
+	w   io.WriterAt
 	job *downloadJob
 }
 
-func (p *progressWriter) Write(b []byte) (int, error) {
-	n, err := p.w.Write(b)
+func (p *progressWriterAt) WriteAt(b []byte, off int64) (int, error) {
+	n, err := p.w.WriteAt(b, off)
 	if n > 0 && p.job != nil {
 		p.job.downloaded.Add(int64(n))
 	}
@@ -646,9 +646,13 @@ func EnqueueDownload(channelUsername string, msgID int, destPath string) error {
 			if err != nil {
 				return fmt.Errorf("create file: %w", err)
 			}
-			pw := &progressWriter{w: out, job: job}
+			// Pre-allocate target file size for fast parallel random-access pwrite calls.
+			if doc.Size > 0 {
+				_ = out.Truncate(doc.Size)
+			}
+			pw := &progressWriterAt{w: out, job: job}
 			d := downloader.NewDownloader().WithPartSize(512 * 1024)
-			_, dlErr := d.Download(api, doc.AsInputDocumentFileLocation()).WithThreads(4).Stream(runCtx, pw)
+			_, dlErr := d.Download(api, doc.AsInputDocumentFileLocation()).WithThreads(16).Parallel(runCtx, pw)
 			closeErr := out.Close()
 			if dlErr != nil {
 				_ = os.Remove(tmpPath)

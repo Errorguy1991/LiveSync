@@ -349,6 +349,28 @@ final class AppStore: ObservableObject {
         TelegramService.shared.cancelAllDownloads()
     }
 
+    func localIPAURL(for ipa: ChannelIPA) -> URL? {
+        TelegramService.shared.localIPAURL(for: ipa)
+    }
+
+    func deleteDownloadedIPA(for ipa: ChannelIPA) {
+        lastError = nil
+        if let url = localIPAURL(for: ipa) {
+            do {
+                try TelegramService.shared.deleteLocalIPA(at: url)
+                downloads.removeValue(forKey: ipa.id)
+                handledDoneIDs.remove(ipa.id)
+                statusMessage = "Deleted \(ipa.filename)"
+                objectWillChange.send()
+            } catch {
+                lastError = "Could not delete \(ipa.filename): \(error.localizedDescription)"
+            }
+        } else {
+            downloads.removeValue(forKey: ipa.id)
+            handledDoneIDs.remove(ipa.id)
+        }
+    }
+
     func triggerInstall(for url: URL) {
         // Queue sequentially so multiple completed downloads never clobber the active share sheet.
         if shareFileURL == nil {
