@@ -203,7 +203,7 @@ struct SettingsView: View {
                 .disabled(!store.isAuthorized || store.isRefreshing)
             }
 
-            Section(header: Text("Signer & App Detection"), footer: Text("Standalone mode detects installed apps automatically via URL schemes and tracks any app you tap + on in @\(store.channelUsername). Choose your signing app to hand off downloaded IPAs with one tap.")) {
+            Section(header: Text("GBox / Signer & App Detection"), footer: Text("LiveSync merges all 3 sources automatically: (1) recursive .ipa/.app scan of your GBox folder reading real Info.plist versions, (2) URL-scheme detection across 46 popular apps, and (3) any app you tap + on in @\(store.channelUsername).")) {
                 Picker("Preferred Signer", selection: $store.preferredSigner) {
                     ForEach(SignerApp.allCases) { signer in
                         Text(signer.displayName).tag(signer)
@@ -215,15 +215,15 @@ struct SettingsView: View {
                     Text(store.scannedFolderPath)
                         .font(.caption2)
                         .foregroundColor(.secondary)
-                    Button("Switch Back to Standalone Mode", role: .destructive) {
+                    Button("Clear Selected GBox / IPA Folder", role: .destructive) {
                         store.clearCustomAppFolder()
                     }
                 }
+                Button("Pick GBox / IPA Folder (Recursive Scan)") {
+                    showFolderPicker = true
+                }
                 Button("Rescan Installed Apps") {
                     store.scanInstalledApps()
-                }
-                Button("Scan a Local IPA / LiveContainer Folder (Optional)") {
-                    showFolderPicker = true
                 }
             }
 

@@ -1,4 +1,5 @@
 import Foundation
+import Engine
 
 enum LiveContainerScanner {
     static let bookmarkKey = "livesync.lcFolderBookmark"
@@ -14,7 +15,6 @@ enum LiveContainerScanner {
             candidates.append(base.appendingPathComponent("Applications"))
         }
 
-        // Probe ancestor directories relative to sandbox home (LiveContainer guest container layout)
         var current = URL(fileURLWithPath: NSHomeDirectory())
         for _ in 0..<6 {
             current = current.deletingLastPathComponent()
@@ -46,22 +46,20 @@ enum LiveContainerScanner {
     static func loadBookmarkedURL() -> URL? {
         guard let data = UserDefaults.standard.data(forKey: bookmarkKey) else { return nil }
         var isStale = false
-        guard let url = try? URL(
+        return try? URL(
             resolvingBookmarkData: data,
             options: [],
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
-        ) else {
-            return nil
-        }
-        return url
+        )
     }
 
     static func clearBookmark() {
         UserDefaults.standard.removeObject(forKey: bookmarkKey)
     }
 
-    /// Scans a picked or auto-detected folder for LiveContainer `.app` bundles.
+    /// Recursively scans a folder (such as `On My iPad → GBox` or `LiveContainer/Applications`)
+    /// for `.app` bundles and `.ipa` archives, reading real `Info.plist` metadata inside each `.ipa`.
     static func scanFolder(_ folderURL: URL) -> [InstalledApp] {
         let needsScope = folderURL.startAccessingSecurityScopedResource()
         defer {
@@ -70,39 +68,37 @@ enum LiveContainerScanner {
 
         let fm = FileManager.default
         var results: [InstalledApp] = []
-
-        // If user picked LiveContainer root or Documents instead of Applications directly, check child Applications/
-        var scanTargets: [URL] = [folderURL]
-        let nestedApps = folderURL.appendingPathComponent("Applications")
-        let docsNestedApps = folderURL.appendingPathComponent("Documents/Applications")
-        if fm.fileExists(atPath: nestedApps.path) { scanTargets.insert(nestedApps, at: 0) }
-        if fm.fileExists(atPath: docsNestedApps.path) { scanTargets.insert(docsNestedApps, at: 0) }
-
-        var seenBundleIDs = Set<String>()
+        var seenIDs = Set<String>()
         let ownBundleID = Bundle.main.bundleIdentifier ?? ""
 
-        for target in scanTargets {
-            guard let items = try? fm.contentsOfDirectory(
-                at: target,
-                includingPropertiesForKeys: [.isDirectoryKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
+        let enumerator = fm.enumerator(
+            at: folderURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
 
-            for item in items {
-                let ext = item.pathExtension.lowercased()
-                if ext == "app" {
-                    if let app = parseAppBundle(at: item),
-                       app.bundleID != ownBundleID,
-                       !seenBundleIDs.contains(app.id) {
-                        seenBundleIDs.insert(app.id)
-                        results.append(app)
-                    }
-                } else if ext == "ipa" {
-                    let app = parseIPAMetadataFromFilename(item)
-                    if !seenBundleIDs.contains(app.id) {
-                        seenBundleIDs.insert(app.id)
-                        results.append(app)
-                    }
+        while let item = enumerator?.nextObject() as? URL {
+            // Keep recursion depth reasonable inside large folders.
+            let relDepth = item.pathComponents.count - folderURL.pathComponents.count
+            if relDepth > 4 {
+                enumerator?.skipDescendants()
+                continue
+            }
+
+            let ext = item.pathExtension.lowercased()
+            if ext == "app" {
+                enumerator?.skipDescendants()
+                if let app = parseAppBundle(at: item),
+                   app.bundleID != ownBundleID,
+                   !seenIDs.contains(app.id) {
+                    seenIDs.insert(app.id)
+                    results.append(app)
+                }
+            } else if ext == "ipa" {
+                let app = parseIPABundle(at: item)
+                if app.bundleID != ownBundleID, !seenIDs.contains(app.id) {
+                    seenIDs.insert(app.id)
+                    results.append(app)
                 }
             }
         }
@@ -138,6 +134,32 @@ enum LiveContainerScanner {
             iconData: iconData,
             isLiveContainerGuest: isLC
         )
+    }
+
+    /// Reads the real `Payload/*.app/Info.plist` inside an `.ipa` zip using Go's `archive/zip`,
+    /// falling back to filename parsing only if reading fails.
+    private static func parseIPABundle(at url: URL) -> InstalledApp {
+        var error: NSError?
+        if let plistData = EngineExtractIPAInfoPlist(url.path, &error),
+           let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any] {
+            let name = (plist["CFBundleDisplayName"] as? String)
+                ?? (plist["CFBundleName"] as? String)
+                ?? url.deletingPathExtension().lastPathComponent
+            let bundleID = (plist["CFBundleIdentifier"] as? String) ?? ""
+            let version = (plist["CFBundleShortVersionString"] as? String) ?? ""
+            let build = (plist["CFBundleVersion"] as? String) ?? ""
+            return InstalledApp(
+                name: name,
+                bundleID: bundleID,
+                version: version,
+                buildVersion: build,
+                path: url.path,
+                source: .localIPA,
+                iconData: nil,
+                isLiveContainerGuest: false
+            )
+        }
+        return parseIPAMetadataFromFilename(url)
     }
 
     private static func loadBestIcon(in appURL: URL, plist: [String: Any]) -> Data? {

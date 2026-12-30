@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -1028,6 +1029,36 @@ func CancelDownload() {
 		}
 		j.cancelMu.Unlock()
 	}
+}
+
+// ExtractIPAInfoPlist opens an .ipa archive and returns the raw bytes of Payload/<App>.app/Info.plist.
+func ExtractIPAInfoPlist(ipaPath string) ([]byte, error) {
+	zr, err := zip.OpenReader(ipaPath)
+	if err != nil {
+		return nil, err
+	}
+	defer zr.Close()
+
+	for _, f := range zr.File {
+		name := strings.ReplaceAll(f.Name, "\\", "/")
+		parts := strings.Split(name, "/")
+		if len(parts) == 3 &&
+			strings.EqualFold(parts[0], "Payload") &&
+			strings.HasSuffix(strings.ToLower(parts[1]), ".app") &&
+			parts[2] == "Info.plist" {
+			rc, err := f.Open()
+			if err != nil {
+				return nil, err
+			}
+			data, err := io.ReadAll(io.LimitReader(rc, 4*1024*1024))
+			rc.Close()
+			if err != nil {
+				return nil, err
+			}
+			return data, nil
+		}
+	}
+	return nil, errors.New("Info.plist not found in IPA")
 }
 
 // ClearFinishedDownloads removes completed/failed jobs from memory.

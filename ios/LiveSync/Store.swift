@@ -191,22 +191,47 @@ final class AppStore: ObservableObject {
     // MARK: - App Detection (Standalone + Optional Folder)
 
     func scanInstalledApps() {
-        // 1. Optional custom folder (if user picked a folder of IPAs or LiveContainer Applications/)
-        if let bookmarked = LiveContainerScanner.loadBookmarkedURL() {
-            let apps = LiveContainerScanner.scanFolder(bookmarked)
-            self.installedApps = apps
-            self.scannedFolderPath = bookmarked.path
-            self.scannedFolderSource = "Folder (\(apps.count) apps)"
-            return
+        var merged: [InstalledApp] = []
+        var seenBundleIDs = Set<String>()
+        var seenNames = Set<String>()
+        var folderCount = 0
+
+        func addUnique(_ app: InstalledApp) {
+            let normName = VersionMatcher.normalizeName(app.name)
+            let bID = app.bundleID.lowercased()
+            if !bID.isEmpty && seenBundleIDs.contains(bID) { return }
+            if !normName.isEmpty && seenNames.contains(normName) { return }
+            if !bID.isEmpty { seenBundleIDs.insert(bID) }
+            if !normName.isEmpty { seenNames.insert(normName) }
+            merged.append(app)
         }
 
-        // 2. Standalone mode: detect installed apps via URL schemes + user-tracked apps
-        let detected = InstalledAppDetector.detectInstalledApps(tracked: trackedApps)
-        self.installedApps = detected
-        self.scannedFolderPath = ""
-        let trackedCount = detected.filter { $0.source == .manual }.count
-        let schemeCount = detected.filter { $0.source == .detected }.count
-        self.scannedFolderSource = "\(detected.count) apps (\(schemeCount) detected • \(trackedCount) tracked)"
+        // 1. User-selected GBox / IPA folder (recursive scan with real Info.plist reading inside .ipa zips).
+        if let bookmarked = LiveContainerScanner.loadBookmarkedURL() {
+            let folderApps = LiveContainerScanner.scanFolder(bookmarked)
+            folderCount = folderApps.count
+            self.scannedFolderPath = bookmarked.path
+            for app in folderApps {
+                addUnique(app)
+            }
+        } else {
+            self.scannedFolderPath = ""
+        }
+
+        // 2. User-tracked apps (+ button from @blatants) & URL-scheme detected apps on this iPad.
+        let standalone = InstalledAppDetector.detectInstalledApps(tracked: trackedApps)
+        for app in standalone {
+            addUnique(app)
+        }
+
+        self.installedApps = merged.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let trackedCount = merged.filter { $0.source == .manual }.count
+        let schemeCount = merged.filter { $0.source == .detected }.count
+        if folderCount > 0 {
+            self.scannedFolderSource = "\(merged.count) apps (\(folderCount) folder • \(schemeCount) detected • \(trackedCount) tracked)"
+        } else {
+            self.scannedFolderSource = "\(merged.count) apps (\(schemeCount) detected • \(trackedCount) tracked)"
+        }
     }
 
     func setLiveContainerFolder(_ url: URL) {

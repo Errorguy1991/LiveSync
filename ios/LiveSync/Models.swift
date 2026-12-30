@@ -93,6 +93,7 @@ struct TrackedApp: Codable, Identifiable, Hashable {
 
 enum SignerApp: String, CaseIterable, Identifiable {
     case shareSheet = "shareSheet"
+    case gbox = "gbox"
     case feather = "feather"
     case esign = "esign"
     case ksign = "ksign"
@@ -104,6 +105,7 @@ enum SignerApp: String, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .shareSheet: return "Share Sheet (Recommended)"
+        case .gbox: return "GBox"
         case .feather: return "Feather"
         case .esign: return "ESign"
         case .ksign: return "KSign"
@@ -115,6 +117,7 @@ enum SignerApp: String, CaseIterable, Identifiable {
     var installSchemePrefix: String? {
         switch self {
         case .shareSheet: return nil
+        case .gbox: return "gbox://install?url="
         case .feather: return "feather://install?url="
         case .esign: return "esign://install?url="
         case .ksign: return "ksign://install?url="

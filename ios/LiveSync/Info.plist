@@ -59,6 +59,7 @@
 	<array>
 		<!-- Signers & Telegram -->
 		<string>tg</string>
+		<string>gbox</string>
 		<string>feather</string>
 		<string>esign</string>
 		<string>ksign</string>
