@@ -159,11 +159,20 @@ private struct ChannelIPACard: View {
                     .controlSize(.small)
                 }
             } else {
-                HStack {
+                HStack(spacing: 6) {
                     Text(ipa.formattedSize)
                         .font(.caption2)
                         .foregroundColor(.secondary)
                     Spacer()
+                    Button {
+                        store.trackIPA(ipa)
+                    } label: {
+                        Image(systemName: store.isTracking(appName: ipa.appName) ? "checkmark.circle.fill" : "plus.circle")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .tint(store.isTracking(appName: ipa.appName) ? .green : .secondary)
                     Button {
                         store.download(ipa)
                     } label: {

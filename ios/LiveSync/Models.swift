@@ -15,6 +15,7 @@ struct InstalledApp: Identifiable, Hashable {
     enum AppSource: String, Hashable {
         case liveContainer = "LiveContainer"
         case localIPA = "Local IPA"
+        case detected = "Detected"
         case manual = "Tracked"
     }
 
@@ -80,6 +81,47 @@ struct SendCodeInfo: Codable {
     let delivery: String
     let nextType: String
     let timeout: Int
+}
+
+struct TrackedApp: Codable, Identifiable, Hashable {
+    var id: String { name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }
+    var name: String
+    var bundleID: String
+    var version: String
+    var urlScheme: String
+}
+
+enum SignerApp: String, CaseIterable, Identifiable {
+    case shareSheet = "shareSheet"
+    case feather = "feather"
+    case esign = "esign"
+    case ksign = "ksign"
+    case sidestore = "sidestore"
+    case altstore = "altstore"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .shareSheet: return "Share Sheet (Recommended)"
+        case .feather: return "Feather"
+        case .esign: return "ESign"
+        case .ksign: return "KSign"
+        case .sidestore: return "SideStore"
+        case .altstore: return "AltStore"
+        }
+    }
+
+    var installSchemePrefix: String? {
+        switch self {
+        case .shareSheet: return nil
+        case .feather: return "feather://install?url="
+        case .esign: return "esign://install?url="
+        case .ksign: return "ksign://install?url="
+        case .sidestore: return "sidestore://install?url="
+        case .altstore: return "altstore://install?url="
+        }
+    }
 }
 
 struct QRLoginState: Codable {

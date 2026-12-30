@@ -203,19 +203,27 @@ struct SettingsView: View {
                 .disabled(!store.isAuthorized || store.isRefreshing)
             }
 
-            Section(header: Text("LiveContainer Folder"), footer: Text("LiveSync auto-detects LiveContainer when running inside it. You can also manually pick On My iPad → LiveContainer → Applications.")) {
+            Section(header: Text("Signer & App Detection"), footer: Text("Standalone mode detects installed apps automatically via URL schemes and tracks any app you tap + on in @\(store.channelUsername). Choose your signing app to hand off downloaded IPAs with one tap.")) {
+                Picker("Preferred Signer", selection: $store.preferredSigner) {
+                    ForEach(SignerApp.allCases) { signer in
+                        Text(signer.displayName).tag(signer)
+                    }
+                }
                 Text(store.scannedFolderSource)
                     .font(.subheadline)
                 if !store.scannedFolderPath.isEmpty {
                     Text(store.scannedFolderPath)
                         .font(.caption2)
                         .foregroundColor(.secondary)
-                }
-                Button("Choose LiveContainer Folder") {
-                    showFolderPicker = true
+                    Button("Switch Back to Standalone Mode", role: .destructive) {
+                        store.clearCustomAppFolder()
+                    }
                 }
                 Button("Rescan Installed Apps") {
                     store.scanInstalledApps()
+                }
+                Button("Scan a Local IPA / LiveContainer Folder (Optional)") {
+                    showFolderPicker = true
                 }
             }
 

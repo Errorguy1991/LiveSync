@@ -19,6 +19,9 @@ final class AppStore: ObservableObject {
     @Published var autoInstallOnComplete: Bool {
         didSet { UserDefaults.standard.set(autoInstallOnComplete, forKey: "livesync.autoInstall") }
     }
+    @Published var preferredSigner: SignerApp {
+        didSet { UserDefaults.standard.set(preferredSigner.rawValue, forKey: "livesync.signer") }
+    }
 
     @Published var isAuthorized = false
     @Published var telegramUser: TelegramUser?
@@ -28,9 +31,10 @@ final class AppStore: ObservableObject {
     @Published var qrLoginURL: String = ""
     @Published var isQRLoginActive = false
 
+    @Published var trackedApps: [TrackedApp] = []
     @Published var installedApps: [InstalledApp] = []
     @Published var scannedFolderPath: String = ""
-    @Published var scannedFolderSource: String = "Not detected yet"
+    @Published var scannedFolderSource: String = "Standalone mode"
     @Published var downloadFolderPath: String = ""
     @Published var downloadFolderLabel: String = "Default (Chrome)"
 
@@ -47,6 +51,8 @@ final class AppStore: ObservableObject {
     private var pollTimer: Timer?
     private var qrPollTimer: Timer?
 
+    private let trackedAppsKey = "livesync.trackedApps"
+
     enum AuthStage: Equatable {
         case idle
         case awaitingQR
@@ -60,12 +66,15 @@ final class AppStore: ObservableObject {
         self.apiHash = UserDefaults.standard.string(forKey: "livesync.apiHash") ?? ""
         self.phoneNumber = UserDefaults.standard.string(forKey: "livesync.phone") ?? ""
         self.channelUsername = UserDefaults.standard.string(forKey: "livesync.channel") ?? "blatants"
+        let signerRaw = UserDefaults.standard.string(forKey: "livesync.signer") ?? SignerApp.shareSheet.rawValue
+        self.preferredSigner = SignerApp(rawValue: signerRaw) ?? .shareSheet
         if UserDefaults.standard.object(forKey: "livesync.autoInstall") == nil {
             self.autoInstallOnComplete = true
         } else {
             self.autoInstallOnComplete = UserDefaults.standard.bool(forKey: "livesync.autoInstall")
         }
 
+        loadTrackedApps()
         refreshDownloadFolderInfo()
         scanInstalledApps()
         restoreTelegramSession()
@@ -91,13 +100,66 @@ final class AppStore: ObservableObject {
         matches.filter(\.hasUpdate).count
     }
 
-    var activeDownloadCount: Int {
-        downloads.values.filter(\.isRunning).count
-    }
-
     func downloadState(for msgID: Int) -> DownloadStatus? {
         downloads[msgID]
     }
+
+    // MARK: - Tracked Apps Persistence
+
+    private func loadTrackedApps() {
+        guard let data = UserDefaults.standard.data(forKey: trackedAppsKey),
+              let items = try? JSONDecoder().decode([TrackedApp].self, from: data) else {
+            trackedApps = []
+            return
+        }
+        trackedApps = items
+    }
+
+    private func saveTrackedApps() {
+        if let data = try? JSONEncoder().encode(trackedApps) {
+            UserDefaults.standard.set(data, forKey: trackedAppsKey)
+        }
+    }
+
+    func isTracking(appName: String) -> Bool {
+        let key = appName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        return trackedApps.contains { $0.id == key }
+    }
+
+    func trackIPA(_ ipa: ChannelIPA) {
+        let name = ipa.appName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let key = name.lowercased()
+        if let idx = trackedApps.firstIndex(where: { $0.id == key }) {
+            trackedApps[idx].version = ipa.version
+        } else {
+            trackedApps.append(TrackedApp(name: name, bundleID: "", version: ipa.version, urlScheme: ""))
+        }
+        saveTrackedApps()
+        scanInstalledApps()
+        statusMessage = "Tracking \(name)"
+    }
+
+    func markInstalled(app: InstalledApp, version: String) {
+        let key = app.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if let idx = trackedApps.firstIndex(where: { $0.id == key }) {
+            trackedApps[idx].version = version
+        } else {
+            trackedApps.append(TrackedApp(name: app.name, bundleID: app.bundleID, version: version, urlScheme: ""))
+        }
+        saveTrackedApps()
+        scanInstalledApps()
+        statusMessage = "Marked \(app.name) as v\(version)"
+    }
+
+    func untrackApp(app: InstalledApp) {
+        let key = app.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        trackedApps.removeAll { $0.id == key }
+        saveTrackedApps()
+        scanInstalledApps()
+    }
+
+    // MARK: - Download Folder
 
     func refreshDownloadFolderInfo() {
         if let custom = TelegramService.shared.loadDownloadFolderBookmark() {
@@ -126,29 +188,25 @@ final class AppStore: ObservableObject {
         statusMessage = "Download folder reset to default Chrome folder"
     }
 
+    // MARK: - App Detection (Standalone + Optional Folder)
+
     func scanInstalledApps() {
+        // 1. Optional custom folder (if user picked a folder of IPAs or LiveContainer Applications/)
         if let bookmarked = LiveContainerScanner.loadBookmarkedURL() {
             let apps = LiveContainerScanner.scanFolder(bookmarked)
             self.installedApps = apps
             self.scannedFolderPath = bookmarked.path
-            self.scannedFolderSource = "Selected folder (\(apps.count) apps)"
+            self.scannedFolderSource = "Folder (\(apps.count) apps)"
             return
         }
 
-        if let detected = LiveContainerScanner.autoDetectApplicationsURL() {
-            let apps = LiveContainerScanner.scanFolder(detected)
-            self.installedApps = apps
-            self.scannedFolderPath = detected.path
-            self.scannedFolderSource = "Auto-detected LiveContainer (\(apps.count) apps)"
-            return
-        }
-
-        let local = LiveContainerScanner.scanFolder(TelegramService.shared.downloadsDirectoryURL)
-        self.installedApps = local
+        // 2. Standalone mode: detect installed apps via URL schemes + user-tracked apps
+        let detected = InstalledAppDetector.detectInstalledApps(tracked: trackedApps)
+        self.installedApps = detected
         self.scannedFolderPath = ""
-        self.scannedFolderSource = local.isEmpty
-            ? "Pick your LiveContainer folder"
-            : "Local Chrome folder (\(local.count) IPAs)"
+        let trackedCount = detected.filter { $0.source == .manual }.count
+        let schemeCount = detected.filter { $0.source == .detected }.count
+        self.scannedFolderSource = "\(detected.count) apps (\(schemeCount) detected • \(trackedCount) tracked)"
     }
 
     func setLiveContainerFolder(_ url: URL) {
@@ -163,6 +221,13 @@ final class AppStore: ObservableObject {
             self.lastError = "Could not save folder access: \(error.localizedDescription)"
         }
     }
+
+    func clearCustomAppFolder() {
+        LiveContainerScanner.clearBookmark()
+        scanInstalledApps()
+    }
+
+    // MARK: - Telegram Auth
 
     func restoreTelegramSession() {
         guard let apiID = Int(apiIDText.trimmingCharacters(in: .whitespaces)),
@@ -415,6 +480,8 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // MARK: - Channel & Downloads
+
     func refreshChannel() async {
         guard isAuthorized else {
             lastError = "Sign in to Telegram in Settings first."
@@ -502,7 +569,24 @@ final class AppStore: ObservableObject {
     }
 
     func triggerInstall(for url: URL) {
-        // Queue sequentially so multiple completed downloads never clobber the active share sheet.
+        // Prefer configured signer URL scheme if supported, otherwise open native Share Sheet.
+        if let prefix = preferredSigner.installSchemePrefix,
+           let encoded = url.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+           let signerURL = URL(string: prefix + encoded),
+           UIApplication.shared.canOpenURL(signerURL) {
+            UIApplication.shared.open(signerURL, options: [:]) { [weak self] success in
+                if !success {
+                    Task { @MainActor in
+                        self?.presentShareSheet(for: url)
+                    }
+                }
+            }
+            return
+        }
+        presentShareSheet(for: url)
+    }
+
+    private func presentShareSheet(for url: URL) {
         if shareFileURL == nil {
             shareFileURL = url
         } else if !installQueue.contains(url) && shareFileURL != url {

@@ -16,13 +16,13 @@ struct InstalledAppsView: View {
                 // Status header card
                 VStack(spacing: 10) {
                     HStack(spacing: 12) {
-                        Image(systemName: store.installedApps.isEmpty ? "folder.badge.questionmark" : "checkmark.seal.fill")
+                        Image(systemName: store.installedApps.isEmpty ? "apps.iphone" : "checkmark.seal.fill")
                             .font(.title2)
                             .foregroundColor(store.installedApps.isEmpty ? .orange : .green)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.scannedFolderSource)
                                 .font(.subheadline.weight(.semibold))
-                            Text("Saving IPAs → \(store.downloadFolderLabel)")
+                            Text("Signer: \(store.preferredSigner.displayName) • Saves → \(store.downloadFolderLabel)")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }
@@ -39,8 +39,8 @@ struct InstalledAppsView: View {
                             openSettings()
                         } label: {
                             HStack {
-                                Image(systemName: "paperplane.circle.fill")
-                                Text("Sign in to Telegram in Settings to check @\(store.channelUsername)")
+                                Image(systemName: "qrcode")
+                                Text("Sign in to Telegram in Settings (QR Code) to check @\(store.channelUsername)")
                                     .font(.caption.weight(.medium))
                                 Spacer()
                                 Image(systemName: "chevron.right")
@@ -79,17 +79,17 @@ struct InstalledAppsView: View {
 
                 if store.installedApps.isEmpty {
                     VStack(spacing: 12) {
-                        Image(systemName: "cube.box.fill")
+                        Image(systemName: "square.grid.2x2")
                             .font(.system(size: 42))
                             .foregroundColor(.secondary)
-                        Text("No LiveContainer Apps Detected")
+                        Text("No Apps Detected Yet")
                             .font(.headline)
-                        Text("Tap \"Folder\" above and choose On My iPad → LiveContainer → Applications.")
+                        Text("Open the @\(store.channelUsername) tab and tap Track on any app you've installed, or tap Rescan to detect installed apps.")
                             .font(.subheadline)
                             .foregroundColor(.secondary)
                             .multilineTextAlignment(.center)
-                        Button("Pick LiveContainer Folder") {
-                            showFolderPicker = true
+                        Button("Rescan Installed Apps") {
+                            store.scanInstalledApps()
                         }
                         .buttonStyle(.borderedProminent)
                     }
@@ -110,7 +110,7 @@ struct InstalledAppsView: View {
                         }
                     }
 
-                    sectionHeader(updates.isEmpty ? "Installed Apps (\(others.count))" : "Up to Date / Unmatched (\(others.count))")
+                    sectionHeader(updates.isEmpty ? "Installed & Tracked (\(others.count))" : "Up to Date / Unmatched (\(others.count))")
                     LazyVGrid(columns: columns, spacing: 14) {
                         ForEach(others) { match in
                             AppMatchCard(match: match)
@@ -128,7 +128,7 @@ struct InstalledAppsView: View {
                 Button {
                     store.scanInstalledApps()
                 } label: {
-                    Image(systemName: "folder.badge.gearshape")
+                    Image(systemName: "apps.iphone.badge.plus")
                 }
                 Button {
                     Task { await store.refreshChannel() }
@@ -178,9 +178,15 @@ private struct AppMatchCard: View {
                     Text(match.app.name)
                         .font(.headline)
                         .lineLimit(1)
-                    Text("v\(match.app.displayVersion)")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+                    if match.app.version.isEmpty {
+                        Text(match.app.source.rawValue)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        Text("v\(match.app.displayVersion)")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
                     if let ipa = match.latestIPA {
                         Text(match.hasUpdate ? "New v\(ipa.version)" : "Latest v\(ipa.version.isEmpty ? "—" : ipa.version)")
                             .font(.caption.weight(.semibold))
@@ -213,7 +219,6 @@ private struct AppMatchCard: View {
                         }
                     }
                 } else if !match.hasUpdate, let localFile {
-                    // Up to date and downloaded IPA is still on disk -> offer Delete IPA (and quick re-install).
                     HStack(spacing: 8) {
                         Button(role: .destructive) {
                             store.deleteDownloadedIPA(for: ipa)
@@ -235,7 +240,7 @@ private struct AppMatchCard: View {
                         .controlSize(.small)
                     }
                 } else if let localFile {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Button {
                             store.triggerInstall(for: localFile)
                         } label: {
@@ -246,6 +251,16 @@ private struct AppMatchCard: View {
                         .buttonStyle(.borderedProminent)
                         .tint(.green)
                         .controlSize(.small)
+                        if !ipa.version.isEmpty && match.app.source != .liveContainer {
+                            Button {
+                                store.markInstalled(app: match.app, version: ipa.version)
+                            } label: {
+                                Image(systemName: "checkmark")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
                         Button(role: .destructive) {
                             store.deleteDownloadedIPA(for: ipa)
                         } label: {
@@ -279,5 +294,21 @@ private struct AppMatchCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.secondarySystemGroupedBackground))
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contextMenu {
+            if let ipa = match.latestIPA, !ipa.version.isEmpty && match.app.source != .liveContainer {
+                Button {
+                    store.markInstalled(app: match.app, version: ipa.version)
+                } label: {
+                    Label("Mark v\(ipa.version) Installed", systemImage: "checkmark.circle")
+                }
+            }
+            if match.app.source == .manual {
+                Button(role: .destructive) {
+                    store.untrackApp(app: match.app)
+                } label: {
+                    Label("Stop Tracking", systemImage: "minus.circle")
+                }
+            }
+        }
     }
 }

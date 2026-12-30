@@ -57,10 +57,61 @@
 	</dict>
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
-		<string>livecontainer</string>
+		<!-- Signers & Telegram -->
+		<string>tg</string>
+		<string>feather</string>
+		<string>esign</string>
+		<string>ksign</string>
 		<string>sidestore</string>
 		<string>altstore</string>
-		<string>tg</string>
+		<string>livecontainer</string>
+		<!-- Common tweaked apps on @blatants -->
+		<string>youtube</string>
+		<string>youtubemusic</string>
+		<string>spotify</string>
+		<string>instagram</string>
+		<string>snssdk1233</string>
+		<string>reddit</string>
+		<string>discord</string>
+		<string>twitter</string>
+		<string>twitch</string>
+		<string>snapchat</string>
+		<string>whatsapp</string>
+		<string>nflx</string>
+		<string>soundcloud</string>
+		<string>vlc-x-callback</string>
+		<string>infuse</string>
+		<string>duolingo</string>
+		<string>fb</string>
+		<string>fb-messenger</string>
+		<string>pinterest</string>
+		<string>linkedin</string>
+		<string>crunchyroll</string>
+		<string>disneyplus</string>
+		<string>primevideo</string>
+		<string>stremio</string>
+		<string>deezer</string>
+		<string>tidal</string>
+		<string>apollo</string>
+		<string>musi</string>
+		<string>procreate</string>
+		<string>goodnotes</string>
+		<string>notability</string>
+		<string>capcut</string>
+		<string>lightroom</string>
+		<string>picsart</string>
+		<string>photoshop</string>
+		<string>facetune</string>
+		<string>inshot</string>
+		<string>locket</string>
+		<string>bereal</string>
+		<string>threads</string>
+		<string>bluesky</string>
+		<string>notion</string>
+		<string>obsidian</string>
+		<string>brave</string>
+		<string>firefox</string>
+		<string>googlechrome</string>
 	</array>
 </dict>
 </plist>
